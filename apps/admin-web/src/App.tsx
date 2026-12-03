@@ -74,9 +74,9 @@ function Shell() {
     <Layout className="admin-shell">
       <Sider width={210} className="admin-sider">
         <div className="admin-brand" onClick={() => navigate("/")}>
-          <span className="admin-logo">AOC</span>
+          <span className="admin-logo">DM</span>
           <div>
-            <strong>运行管理端</strong>
+            <strong>Dimensionet</strong>
             <small>{auth.company.name}</small>
           </div>
         </div>

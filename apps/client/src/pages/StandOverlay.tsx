@@ -54,7 +54,7 @@ export function StandOverlay() {
       }}
     >
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-        <span style={{ fontSize: 11, letterSpacing: 1, color: "#7dd3fc" }}>AOC · ARRIVAL</span>
+        <span style={{ fontSize: 11, letterSpacing: 1, color: "#7dd3fc" }}>Dimensionet · ARRIVAL</span>
         <span style={{ fontSize: 10, color: "#64748b" }}>
           {notice?.created_at?.slice(11, 16)}Z
         </span>
@@ -83,7 +83,7 @@ export function StandOverlay() {
         </div>
       )}
       <div style={{ marginTop: 6, fontSize: 10, color: "#64748b" }}>
-        仅为 AOC 计划信息，模拟器内请自行滑行到位
+        仅为 Dimensionet 计划信息，模拟器内请自行滑行到位
       </div>
     </div>
   );

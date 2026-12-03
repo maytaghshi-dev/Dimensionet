@@ -28,9 +28,9 @@ export function LoginPage() {
     <div className="admin-login">
       <div className="admin-login-card">
         <div className="admin-login-brand">
-          <span className="admin-logo">AOC</span>
+          <span className="admin-logo">DM</span>
           <div>
-            <h2>运行管理端</h2>
+            <h2>Dimensionet Admin</h2>
             <p>联机模式 · 管理员与签派登录</p>
           </div>
         </div>

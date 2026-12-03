@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "AOC",
+  "productName": "Dimensionet",
   "version": "0.1.0",
   "identifier": "ai.aoc.client",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "AOC · 模拟飞行运行中心",
+        "title": "Dimensionet · 模拟飞行运行中心",
         "width": 1440,
         "height": 920,
         "minWidth": 1100,
@@ -36,10 +36,10 @@
       "icons/128x128@2x.png",
       "icons/icon.ico"
     ],
-    "publisher": "AOC",
-    "copyright": "AOC",
+    "publisher": "Dimensionet",
+    "copyright": "Dimensionet",
     "category": "Utility",
-    "shortDescription": "AOC 模拟飞行运行中心（个人模式）",
+    "shortDescription": "Dimensionet 模拟飞行运行中心",
     "longDescription": "记录 MSFS 飞行、生成航路、回放轨迹与落地评估的个人飞行助理。",
     "resources": {
       "../dist": "client",

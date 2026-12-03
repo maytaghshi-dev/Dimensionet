@@ -130,11 +130,11 @@ function Shell({
     <Layout className="app-shell">
       <Sider className="app-sider" collapsible collapsed={collapsed} trigger={null} width={216}>
         <div className="brand" onClick={() => void go("/")}>
-          <div className="brand-mark">AOC</div>
+          <div className="brand-mark">DM</div>
           {!collapsed ? (
             <div className="brand-text">
-              <strong>{tr("模拟飞行运行中心", "Virtual Operations")}</strong>
-              <span>{tr("个人模式", "Personal")} · v{bootstrap.version}</span>
+              <strong>Dimensionet</strong>
+              <span>{tr("运行中心", "Flight Ops")} · v{bootstrap.version}</span>
             </div>
           ) : null}
         </div>
@@ -377,7 +377,7 @@ export default function App() {
   if (error) {
     return (
       <div className="boot-error">
-        <h2>AOC core 未连接</h2>
+        <h2>Dimensionet core 未连接</h2>
         <p>{error}</p>
         <p className="muted">请先启动 <code>python apps/aoc-core/main.py --port 8765</code>，或使用便携包 / Tauri 客户端。</p>
         <Button type="primary" onClick={() => window.location.reload()}>重试</Button>
@@ -386,7 +386,7 @@ export default function App() {
   }
 
   if (!bootstrap || !settings || !navdata || !recording) {
-    return <div className="boot-loading"><Spin size="large" /><p>正在加载 AOC…</p></div>;
+    return <div className="boot-loading"><Spin size="large" /><p>正在加载 Dimensionet…</p></div>;
   }
 
   return (

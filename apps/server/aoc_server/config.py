@@ -63,6 +63,7 @@ class Settings:
     bootstrap_password: str = ""
     seed_types: bool = True
     seed_demo: bool = False
+    briefing_weather_enabled: bool = True
     login_max_failures: int = 5
     login_window_seconds: int = 300
 
@@ -106,6 +107,7 @@ class Settings:
             bootstrap_password=os.environ.get("AOC_BOOTSTRAP_PASSWORD", ""),
             seed_types=_bool("AOC_SEED_TYPES", True),
             seed_demo=_bool("AOC_SEED_DEMO", False),
+            briefing_weather_enabled=_bool("AOC_BRIEFING_WEATHER", True),
             login_max_failures=_int("AOC_LOGIN_MAX_FAILURES", 5),
             login_window_seconds=_int("AOC_LOGIN_WINDOW_SECONDS", 300),
         )

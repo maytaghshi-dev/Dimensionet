@@ -21,6 +21,7 @@ from ..models import (Aircraft, AircraftLock, AircraftType, Airport, AppUser, Co
                       EconomySnapshot, FlightInstance, FlightRecord, LedgerEntry, LoadSheet,
                       NetworkRoute, Roster, RosterLeg, ScheduleTemplate, Settlement,
                       TrackChunk)
+from . import briefing as briefing_mod
 from . import store
 
 ACTIVE = "ACTIVE"
@@ -290,6 +291,7 @@ def ensure_company_defaults(db: Session, company: Company, *, seed_types_flag: b
         seed_types(db, company.id)
     store.ensure_setting(db, company.id, store.ECONOMY, default_economy())
     store.ensure_setting(db, company.id, store.POLICY, default_policy())
+    store.ensure_setting(db, company.id, store.BRIEFING, {"airport_tips": {}, "route_pois": []})
     db.flush()
 
 
@@ -560,14 +562,38 @@ def _owned_flight(db: Session, company: Company, user: AppUser, flight_id: str) 
     return flight
 
 
-def start_flight(db: Session, company: Company, user: AppUser, flight_id: str,
-                 body: dict[str, Any] | None = None) -> dict[str, Any]:
+def flight_briefing(db: Session, company: Company, user: AppUser, flight_id: str,
+                    *, fetch_weather: bool = False) -> dict[str, Any]:
     flight = _owned_flight(db, company, user, flight_id)
+    aircraft = db.get(Aircraft, flight.aircraft_id) if flight.aircraft_id else None
+    snapshot = db.scalar(select(EconomySnapshot).where(EconomySnapshot.flight_id == flight.id))
+    env = dict(snapshot.environment_json or {}) if snapshot else {}
+    aobt = _dt(env.get("aobt_utc")) or utcnow()
+    return briefing_mod.build_dispatch_briefing(
+        db, company, flight, aircraft, actual_off_block_utc=aobt, fetch_weather=fetch_weather,
+    )
+
+
+def start_flight(db: Session, company: Company, user: AppUser, flight_id: str,
+                 body: dict[str, Any] | None = None, *,
+                 fetch_weather: bool = False) -> dict[str, Any]:
+    flight = _owned_flight(db, company, user, flight_id)
+    aircraft = db.get(Aircraft, flight.aircraft_id) if flight.aircraft_id else None
     if flight.status == IN_FLIGHT:
-        return {"flight": flight_dict(flight), "already_started": True}
+        snapshot = snapshot_for(db, company, flight)
+        env = dict(snapshot.environment_json or {})
+        aobt = _dt(env.get("aobt_utc")) or utcnow()
+        briefing = briefing_mod.build_dispatch_briefing(
+            db, company, flight, aircraft, actual_off_block_utc=aobt, fetch_weather=fetch_weather,
+        )
+        return {"flight": flight_dict(flight), "already_started": True, "briefing": briefing}
     if flight.status != HELD:
         raise conflict("FLIGHT_NOT_HELD", "航班当前不可开始")
+    now = utcnow()
     snapshot = snapshot_for(db, company, flight)
+    env = dict(snapshot.environment_json or {})
+    env["aobt_utc"] = iso(now)
+    snapshot.environment_json = env
     flight.status = IN_FLIGHT
     flight.version += 1
     roster = db.get(Roster, flight.roster_id) if flight.roster_id else None
@@ -576,19 +602,24 @@ def start_flight(db: Session, company: Company, user: AppUser, flight_id: str,
                                                 RosterLeg.flight_id == flight.id))
         if leg:
             leg.status = IN_FLIGHT
-        roster.expires_at = utcnow() + timedelta(hours=6)
+        roster.expires_at = now + timedelta(hours=6)
     lock = db.scalar(select(AircraftLock).where(AircraftLock.company_id == company.id,
                                                 AircraftLock.aircraft_id == flight.aircraft_id,
                                                 AircraftLock.status == ACTIVE))
     if lock:
         lock.kind = "IN_FLIGHT"
-        lock.heartbeat_at = utcnow()
-        lock.expires_at = utcnow() + timedelta(hours=6)
+        lock.heartbeat_at = now
+        lock.expires_at = now + timedelta(hours=6)
+    briefing = briefing_mod.build_dispatch_briefing(
+        db, company, flight, aircraft, actual_off_block_utc=now, fetch_weather=fetch_weather,
+    )
     store.emit(db, company.id, "FLIGHT_STARTED", entity="flight", entity_id=flight.id,
                payload={"flight": flight_dict(flight), "economy_version": snapshot.id},
                user_id=user.id)
+    store.emit(db, company.id, "DISPATCH_BRIEFING", entity="flight", entity_id=flight.id,
+               payload=briefing, user_id=user.id)
     db.flush()
-    return {"flight": flight_dict(flight), "snapshot_id": snapshot.id}
+    return {"flight": flight_dict(flight), "snapshot_id": snapshot.id, "briefing": briefing}
 
 
 def generate_loadsheet(db: Session, company: Company, user: AppUser,

@@ -132,9 +132,17 @@ def start(flight_id: str, request: Request, ctx: UserContext = Depends(current_u
     key, hit = _idem(ctx, db, request)
     if hit:
         return JSONResponse(content=hit[1], status_code=hit[0])
-    data = ops.start_flight(db, ctx.company, ctx.user, flight_id)
+    fetch_weather = bool(getattr(request.app.state.settings, "briefing_weather_enabled", True))
+    data = ops.start_flight(db, ctx.company, ctx.user, flight_id, fetch_weather=fetch_weather)
     _save_idem(ctx, db, request, key, data)
     return data
+
+
+@router.get("/flights/{flight_id}/briefing")
+def briefing(flight_id: str, request: Request, ctx: UserContext = Depends(current_user),
+             db: Session = Depends(get_db)) -> dict:
+    fetch_weather = bool(getattr(request.app.state.settings, "briefing_weather_enabled", True))
+    return ops.flight_briefing(db, ctx.company, ctx.user, flight_id, fetch_weather=fetch_weather)
 
 
 @router.get("/flights/{flight_id}/loadsheet")

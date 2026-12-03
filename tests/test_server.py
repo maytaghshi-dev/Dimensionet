@@ -24,6 +24,7 @@ def make_settings(tmp_path: Path, *, max_failures: int = 100, seed_demo: bool = 
         admin_static_dir=dist,
         bootstrap_password=ADMIN_PASSWORD,
         seed_demo=seed_demo,
+        briefing_weather_enabled=False,
         login_max_failures=max_failures,
         login_window_seconds=300,
     )
@@ -639,5 +640,80 @@ def test_concurrent_same_flight_two_aircraft_only_one_winner(server: TestClient)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda args: attempt(*args), [(p1, ac1), (p2, ac2)]))
     assert sorted(results) == [200, 409]
+
+
+def test_weather_hazard_parser_and_enroute_poi_matching() -> None:
+    from aoc_server.services.briefing import find_enroute_pois
+    from aoc_server.services.briefing_data import DEFAULT_ROUTE_POIS
+    from aoc_server.services.weather import analyze_weather_hazards
+
+    storm = analyze_weather_hazards("ZSPD 031000Z 14022G35KT 0800 TSRA +SQ BKN012CB WS ALL RWY", "ZSPD")
+    kinds = {h["kind"] for h in storm}
+    assert {"THUNDERSTORM", "WIND", "LOW_VIS", "WINDSHEAR"} <= kinds
+
+    snow = analyze_weather_hazards("ZBAA 031000Z 02008KT 4000 -SN FZFG OVC008 M04/M05", "ZBAA")
+    assert any(h["kind"] == "ICING_SNOW" for h in snow)
+    assert analyze_weather_hazards("ZBAA 031000Z 18006KT CAVOK 18/05 Q1018", "ZBAA") == []
+
+    # ZBAA -> ZSSS 经过泰山（右侧 ~74nm）与渤海湾海岸线
+    cn_pois = find_enroute_pois(40.0801, 116.5846, 31.1979, 121.3363, DEFAULT_ROUTE_POIS, corridor_nm=85.0)
+    assert any(p["name"] == "泰山" for p in cn_pois)
+    assert all(p["side"] in {"左侧", "右侧"} and 6 <= p["progress_pct"] <= 94 for p in cn_pois)
+
+    # RJTT -> RJBB 经过富士山
+    jp_pois = find_enroute_pois(35.5533, 139.7812, 34.4342, 135.2328, DEFAULT_ROUTE_POIS, corridor_nm=50.0)
+    assert any(p["name"] == "富士山" for p in jp_pois)
+
+
+def test_start_flight_emits_dispatch_briefing_and_admin_overrides(server: TestClient) -> None:
+    admin_headers, _ = admin_login(server)
+    create_user(server, admin_headers, "pilot_brief")
+    pilot = pilot_login(server, "pilot_brief")
+
+    cfg = server.get("/api/v1/admin/briefing", headers=admin_headers)
+    assert cfg.status_code == 200, cfg.text
+    cur_ver = cfg.json()["version"]
+
+    flights = scheduled_flights(server, pilot)
+    target = flights[0]
+    # 为目的地写入公司自定义美食，验证无需 AI 即可立即生效
+    upd = server.put(
+        "/api/v1/admin/briefing",
+        headers=admin_headers,
+        json={
+            "version": cur_ver,
+            "reason": "补充自定义机场小吃",
+            "payload": {
+                "airport_tips": {
+                    target["arr_icao"]: {
+                        "city": "自定义测试城",
+                        "foods": ["五维特调冰美式", "机务油条"],
+                        "tips": ["落地后记得滑到航司专属远机位。"],
+                    }
+                },
+                "route_pois": [],
+            },
+        },
+    )
+    assert upd.status_code == 200, upd.text
+
+    leg = draw(server, pilot, target["id"])["legs"][0]
+    started = server.post(f"/api/v1/flights/{leg['id']}/start", headers=pilot)
+    assert started.status_code == 200, started.text
+    briefing = started.json()["briefing"]
+    assert briefing["flight_id"] == leg["id"]
+    assert briefing["eobt_utc"] and briefing["aobt_utc"] and briefing["eta_utc"]
+    assert briefing["destination"]["city"] == "自定义测试城"
+    assert "五维特调冰美式" in briefing["destination"]["foods"]
+    assert briefing["acars_telex"].startswith("AOC REL ")
+    assert "实际开始" in briefing["message_zh"]
+
+    fetched = server.get(f"/api/v1/flights/{leg['id']}/briefing", headers=pilot)
+    assert fetched.status_code == 200
+    assert fetched.json()["aobt_utc"] == briefing["aobt_utc"]
+
+    sync = server.get("/api/v1/sync", headers=pilot, params={"cursor": 0}).json()
+    assert any(ev["kind"] == "DISPATCH_BRIEFING" and ev["entity_id"] == leg["id"] for ev in sync["events"])
+
 
 

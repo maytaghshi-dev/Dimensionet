@@ -14,7 +14,8 @@ from ..models import (AppUser, AuditLog, Company, CompanyConfigVersion, CompanyS
 
 ECONOMY = "ECONOMY"
 POLICY = "POLICY"
-CONFIG_KINDS = {ECONOMY, POLICY}
+BRIEFING = "BRIEFING"
+CONFIG_KINDS = {ECONOMY, POLICY, BRIEFING}
 
 
 def iso(dt: datetime | None) -> str | None:

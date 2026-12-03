@@ -14,7 +14,9 @@ from aoc_core.ops.specs import PARAM_SCHEMA, default_economy, default_policy
 from ..errors import bad_request, not_found
 from ..models import CompanyConfigVersion
 from ..security import AdminContext, client_ip, get_db, require_admin, require_admin_or_dispatcher
+from ..services import briefing as briefing_mod
 from ..services import ops, store
+from ..services.briefing_data import DEFAULT_BRIEFING_CATALOG
 
 router = APIRouter(prefix="/admin", tags=["admin-config"])
 
@@ -182,3 +184,45 @@ def policy_resolve(body: dict[str, Any] = Body(default_factory=dict),
     anomalies = body.get("anomalies") or []
     evaluation = policy_engine.evaluate(effective, anomalies)
     return {"effective": effective, "sources": sources, "evaluation": evaluation}
+
+
+# ---------------------------------------------------------------- 趣味签派简报词库
+@router.get("/briefing")
+def get_briefing_catalog(ctx: AdminContext = Depends(require_admin_or_dispatcher),
+                         db: Session = Depends(get_db)) -> dict:
+    setting = store.ensure_setting(db, ctx.company.id, store.BRIEFING,
+                                   {"airport_tips": {}, "route_pois": []}, actor_id=ctx.user.id)
+    overrides = setting.payload_json or {"airport_tips": {}, "route_pois": []}
+    return {
+        "version": setting.version,
+        "payload": overrides,
+        "effective": briefing_mod.merge_catalog(overrides),
+        "defaults": DEFAULT_BRIEFING_CATALOG,
+        "updated_at": store.iso(setting.updated_at),
+        "updated_by": setting.updated_by,
+    }
+
+
+@router.put("/briefing")
+def publish_briefing_catalog(body: dict[str, Any], request: Request,
+                             ctx: AdminContext = Depends(require_admin),
+                             db: Session = Depends(get_db)) -> dict:
+    raw = body.get("payload") or {}
+    try:
+        clean = briefing_mod.validate_briefing_payload(raw)
+    except (TypeError, ValueError) as exc:
+        raise bad_request("CONFIG_INVALID", str(exc)) from exc
+    setting = store.ensure_setting(db, ctx.company.id, store.BRIEFING,
+                                   {"airport_tips": {}, "route_pois": []}, actor_id=ctx.user.id)
+    expected = int(body.get("version") or setting.version)
+    saved = store.publish_setting(
+        db, ctx.company, kind=store.BRIEFING, payload=clean, expected_version=expected,
+        reason=body.get("reason"), actor=ctx.user, ip=client_ip(request),
+        request_id=request.headers.get("x-request-id"),
+    )
+    return {
+        "version": saved.version,
+        "payload": saved.payload_json,
+        "effective": briefing_mod.merge_catalog(saved.payload_json),
+        "updated_at": store.iso(saved.updated_at),
+    }

@@ -34,6 +34,11 @@ ABANDONED = "ABANDONED"
 SETTLED = "SETTLED"
 VOID = "VOID"
 LOCK_MINUTES = 45
+GA135_ALLOWED_TYPES: frozenset[str] = frozenset({
+    "C172", "C208", "BE36", "DA62", "TBM9", "PC12", "PC24", "B350",
+    "C525", "C56X", "C68A", "C700", "E50P", "E55P", "CL30",
+    "CRJ2", "CRJ7", "AT76", "DH8D", "E170", "E175",
+})
 
 AIRPORTS: list[tuple[str, str, float, float, float, str, str, float, float]] = [
     # ident, name, lat, lon, elev_ft, country, size_class, demand, tier
@@ -399,7 +404,58 @@ def draw_roster(db: Session, company: Company, user: AppUser, body: dict[str, An
     now = utcnow()
     flight_ids = [str(x) for x in (body.get("flight_ids") or [])]
 
-    if mode == "FREE":
+    if mode == "GA135":
+        dep = str(body.get("dep_icao") or "").upper()
+        arr = str(body.get("arr_icao") or "").upper()
+        req_type = str(body.get("aircraft_type_icao") or "PC12").strip().upper()
+        if not dep or not arr:
+            raise bad_request("DEP_ARR_REQUIRED", "135 通航需要起降机场")
+        if req_type not in GA135_ALLOWED_TYPES:
+            raise bad_request("GA135_TYPE_FORBIDDEN",
+                              f"135 通航白名单仅允许小于 73G/319 机型，禁止使用 {req_type}")
+        dep_row, arr_row = airport_by_ident(db, dep), airport_by_ident(db, arr)
+        if not dep_row or not arr_row:
+            raise bad_request("AIRPORT_UNKNOWN", "起降机场不在机场库中")
+        type_row = db.scalar(select(AircraftType).where(
+            AircraftType.company_id == company.id,
+            AircraftType.icao == req_type))
+        if not type_row:
+            type_row = AircraftType(
+                company_id=company.id, icao=req_type, name=f"GA {req_type}", role="GA135",
+                pax_capacity=12, cargo_capacity_kg=1200, oew_kg=3000, mtow_kg=5000,
+                mzfw_kg=4200, mlw_kg=4800, fuel_capacity_kg=1400, fuel_burn_kg_h=450,
+                cruise_speed_kt=280, cruise_fl=280, min_runway_m=900, range_nm=1500,
+                allow_scheduled=False, allow_charter=True, active=True,
+            )
+            db.add(type_row)
+            db.flush()
+        reg = f"VR-{req_type}-{user.username[:4].upper()}"
+        aircraft = db.scalar(select(Aircraft).where(
+            Aircraft.company_id == company.id, Aircraft.registration == reg))
+        if not aircraft:
+            aircraft = Aircraft(
+                company_id=company.id, registration=reg, type_id=type_row.id,
+                base_icao=dep, current_icao=dep, status=ACTIVE, acquisition="VIRTUAL_POOL",
+                note="135 通航虚拟机型池",
+            )
+            db.add(aircraft)
+            db.flush()
+        else:
+            # 135 虚拟机型池免调机约束：直接使用玩家指定的起飞机场
+            aircraft.current_icao = dep
+        distance = round(econ.gcd_nm(airport_dict(dep_row), airport_dict(arr_row)), 1)
+        block = econ.estimate_block_minutes(distance, type_row.cruise_speed_kt or 280)
+        tags = [str(t).strip()[:32] for t in (body.get("tags") or []) if str(t).strip()]
+        flight = FlightInstance(
+            company_id=company.id, flight_number=f"GA{now.strftime('%H%M%S')}",
+            dep_icao=dep, arr_icao=arr, scheduled_dep_utc=now,
+            scheduled_arr_utc=now + timedelta(minutes=block), distance_nm=distance,
+            block_minutes=block, status=HELD, aircraft_id=aircraft.id, pilot_id=user.id,
+            route_string=("GA135:" + ",".join(tags)) if tags else "GA135")
+        db.add(flight)
+        db.flush()
+        flights = [flight]
+    elif mode == "FREE":
         dep = str(body.get("dep_icao") or "").upper()
         arr = str(body.get("arr_icao") or "").upper()
         if not dep or not arr:

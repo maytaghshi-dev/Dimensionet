@@ -42,8 +42,9 @@ def split_callsign(callsign: str | None) -> tuple[str, str | None]:
 
 def build_url(dep: str, arr: str, aircraft: str | None = "A320",
               route: str | None = None, callsign: str | None = None,
-              zfw_kg: float | None = None, registration: str | None = None) -> str:
-    """起降/机型/航路/注册号 + 配载（ZFW → `manualzfw`）。
+              zfw_kg: float | None = None, registration: str | None = None,
+              opr_tag: str | None = None, remarks: str | None = None) -> str:
+    """起降/机型/航路/注册号 + 配载（ZFW → `manualzfw`）+ Item 18 `OPR/` 预填。
 
     SimBrief 不接受 `callsign`/`payload`：呼号拆成 `airline` + `fltnum`，
     配载改用零油重（`manualzfw`，单位吨）。不预填高度（fl），交给 SimBrief 自算。
@@ -66,4 +67,17 @@ def build_url(dep: str, arr: str, aircraft: str | None = "A320",
     manualzfw = _manualzfw(zfw_kg)
     if manualzfw is not None:
         q["manualzfw"] = manualzfw
+    rmk_parts: list[str] = []
+    if opr_tag:
+        clean_opr = re.sub(r"\s+", " ", str(opr_tag).strip().upper())
+        if clean_opr and not clean_opr.startswith("OPR/"):
+            clean_opr = f"OPR/{clean_opr}"
+        if clean_opr:
+            rmk_parts.append(clean_opr)
+    if remarks:
+        extra = re.sub(r"\s+", " ", str(remarks).strip().upper())
+        if extra and extra not in rmk_parts:
+            rmk_parts.append(extra)
+    if rmk_parts:
+        q["rmk"] = " ".join(rmk_parts)
     return f"{BASE}?{urlencode(q)}"

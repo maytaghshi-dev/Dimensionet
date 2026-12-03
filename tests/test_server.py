@@ -733,7 +733,27 @@ def test_alembic_baseline_upgrades_fresh_database(tmp_path: Path) -> None:
         tables = set(inspect(engine).get_table_names())
     finally:
         engine.dispose()
-    assert {"company", "app_user", "aircraft", "flight_instance", "settlement", "sync_event"} <= tables
+    unified_tables = {
+        "pilot_external_link", "pilot_score_entry", "operating_brand",
+        "pilot_jumpseat", "relay_campaign", "relay_lease",
+    }
+    assert {"company", "app_user", "aircraft", "flight_instance", "settlement", "sync_event"} | unified_tables <= tables
+
+    command.downgrade(cfg, "0001_baseline")
+    engine = create_engine(url, future=True)
+    try:
+        after_down = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert unified_tables.isdisjoint(after_down)
+
+    command.upgrade(cfg, "head")
+    engine = create_engine(url, future=True)
+    try:
+        after_up = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert unified_tables <= after_up
 
 
 

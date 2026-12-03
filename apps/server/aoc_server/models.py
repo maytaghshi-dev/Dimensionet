@@ -537,4 +537,71 @@ class PilotScoreEntry(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
+class OperatingBrand(Base, TimestampsMixin):
+    __tablename__ = "operating_brand"
+    __table_args__ = (UniqueConstraint("company_id", "code", name="uq_brand_company_code"),)
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(16), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    callsign_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    opr_tag: Mapped[str] = mapped_column(String(64), nullable=False)
+    allow_jumpseat: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    sidestory_tag: Mapped[str | None] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class PilotJumpseat(Base):
+    __tablename__ = "pilot_jumpseat"
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id"), nullable=False, index=True)
+    from_icao: Mapped[str | None] = mapped_column(String(8))
+    to_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    brand_code: Mapped[str | None] = mapped_column(String(16))
+    note: Mapped[str | None] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class RelayCampaign(Base, TimestampsMixin):
+    __tablename__ = "relay_campaign"
+    __table_args__ = (UniqueConstraint("company_id", "code", name="uq_relay_company_code"),)
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(160), nullable=False)
+    aircraft_reg: Mapped[str] = mapped_column(String(16), nullable=False)
+    aircraft_type_icao: Mapped[str] = mapped_column(String(16), nullable=False)
+    current_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    is_delivery: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    target_icao: Mapped[str | None] = mapped_column(String(8))
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class RelayLease(Base):
+    __tablename__ = "relay_lease"
+    __table_args__ = (
+        Index("uq_relay_active_lease", "campaign_id", unique=True,
+              sqlite_where=text("status = 'ACTIVE'"),
+              postgresql_where=text("status = 'ACTIVE'")),
+        Index("ix_relay_lease_campaign_status", "campaign_id", "status"),
+    )
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    campaign_id: Mapped[str] = mapped_column(ForeignKey("relay_campaign.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id"), nullable=False, index=True)
+    from_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    to_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="ACTIVE", nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    external_flight_id: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
 JSONValue = dict[str, Any]

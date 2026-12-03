@@ -5,7 +5,8 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import utcnow
@@ -89,9 +90,10 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> dic
 
 @router.post("/refresh")
 def refresh(body: RefreshIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    now = utcnow()
     row = db.scalar(select(RefreshToken).where(
-        RefreshToken.token_hash == hash_token(body.refresh_token)))
-    if not row or row.revoked or row.expires_at <= utcnow():
+        RefreshToken.token_hash == hash_token(body.refresh_token)).with_for_update())
+    if not row or row.revoked or row.expires_at <= now:
         raise unauthorized("REFRESH_INVALID", "刷新令牌无效或已过期")
     user = db.get(AppUser, row.user_id)
     if not user or not user.active:
@@ -99,7 +101,17 @@ def refresh(body: RefreshIn, request: Request, db: Session = Depends(get_db)) ->
     company = db.get(Company, user.company_id)
     if not company:
         raise unauthorized("COMPANY_MISSING", "公司不存在")
-    row.revoked = True
+    res = db.execute(
+        update(RefreshToken)
+        .where(
+            RefreshToken.id == row.id,
+            RefreshToken.revoked.is_(False),
+            RefreshToken.expires_at > now,
+        )
+        .values(revoked=True)
+    )
+    if res.rowcount != 1:
+        raise unauthorized("REFRESH_INVALID", "刷新令牌无效或已过期")
     db.flush()
     return _issue(db, request, user, company)
 
@@ -122,10 +134,11 @@ def me(ctx: UserContext = Depends(current_user)) -> dict:
 
 @router.post("/register")
 def register(body: RegisterIn, db: Session = Depends(get_db)) -> dict:
+    now = utcnow()
     invite = db.scalar(select(InviteCode).where(InviteCode.code == body.invite_code.upper()))
     if not invite:
         raise bad_request("INVITE_INVALID", "邀请码不存在")
-    if invite.expires_at and invite.expires_at <= utcnow():
+    if invite.expires_at and invite.expires_at <= now:
         raise bad_request("INVITE_EXPIRED", "邀请码已过期")
     if invite.used_count >= invite.max_uses:
         raise bad_request("INVITE_EXHAUSTED", "邀请码已用完")
@@ -133,12 +146,26 @@ def register(body: RegisterIn, db: Session = Depends(get_db)) -> dict:
                                                AppUser.username == body.username))
     if exists:
         raise bad_request("USERNAME_TAKEN", "用户名已存在")
+    res = db.execute(
+        update(InviteCode)
+        .where(
+            InviteCode.id == invite.id,
+            InviteCode.used_count < InviteCode.max_uses,
+            or_(InviteCode.expires_at.is_(None), InviteCode.expires_at > now),
+        )
+        .values(used_count=InviteCode.used_count + 1)
+    )
+    if res.rowcount != 1:
+        raise bad_request("INVITE_EXHAUSTED", "邀请码已用完或已过期")
     user = AppUser(company_id=invite.company_id, username=body.username,
                    display_name=body.display_name or body.username, role=invite.role,
                    password_hash=hash_password(body.password), active=True)
     db.add(user)
-    invite.used_count += 1
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise bad_request("USERNAME_TAKEN", "用户名已存在") from exc
     store.audit(db, company_id=invite.company_id, actor=user, action="USER_REGISTER",
                 entity="app_user", entity_id=user.id, after={"role": user.role})
     company = db.get(Company, invite.company_id)

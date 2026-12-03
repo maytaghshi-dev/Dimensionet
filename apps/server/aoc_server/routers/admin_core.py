@@ -128,20 +128,21 @@ def adjust_balance(body: dict[str, Any], request: Request,
     reason = str(body.get("reason") or "").strip()
     if not reason:
         raise bad_request("REASON_REQUIRED", "调整资金必须填写原因")
-    before = ctx.company.balance
+    company = ops.lock_company(db, ctx.company.id)
+    before = company.balance
     if before + amount < 0:
         raise bad_request("BALANCE_NEGATIVE", "调整后余额不能为负")
-    ctx.company.balance = round(before + amount, 2)
-    db.add(LedgerEntry(company_id=ctx.company.id, entry_type="ADJUSTMENT",
+    company.balance = round(before + amount, 2)
+    db.add(LedgerEntry(company_id=company.id, entry_type="ADJUSTMENT",
                        direction="CREDIT" if amount >= 0 else "DEBIT",
-                       amount=abs(round(amount, 2)), balance_after=ctx.company.balance,
+                       amount=abs(round(amount, 2)), balance_after=company.balance,
                        note=reason[:255]))
-    store.audit(db, company_id=ctx.company.id, actor=ctx.user, action="BALANCE_ADJUST",
-                entity="company", entity_id=ctx.company.id,
-                before={"balance": before}, after={"balance": ctx.company.balance},
+    store.audit(db, company_id=company.id, actor=ctx.user, action="BALANCE_ADJUST",
+                entity="company", entity_id=company.id,
+                before={"balance": before}, after={"balance": company.balance},
                 reason=reason, ip=client_ip(request))
     db.flush()
-    return company_dict(ctx.company)
+    return company_dict(company)
 
 
 # ---------------------------------------------------------------- 用户

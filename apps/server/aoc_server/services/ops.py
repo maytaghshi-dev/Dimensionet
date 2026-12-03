@@ -5,7 +5,7 @@ import json
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -421,7 +421,7 @@ def draw_roster(db: Session, company: Company, user: AppUser, body: dict[str, An
         if flight_ids:
             rows = db.scalars(select(FlightInstance).where(
                 FlightInstance.company_id == company.id,
-                FlightInstance.id.in_(flight_ids))).all()
+                FlightInstance.id.in_(flight_ids)).order_by(FlightInstance.id).with_for_update()).all()
             by_id = {row.id: row for row in rows}
             flights = [by_id[i] for i in flight_ids if i in by_id]
             if len(flights) != len(flight_ids):
@@ -454,7 +454,13 @@ def draw_roster(db: Session, company: Company, user: AppUser, body: dict[str, An
                 cursor = flight.arr_icao
                 if len(chain) >= max_legs:
                     break
-            flights = chain or [flights[0]]
+            chosen = chain or [flights[0]]
+            chosen_ids = [f.id for f in chosen]
+            locked_rows = db.scalars(select(FlightInstance).where(
+                FlightInstance.company_id == company.id,
+                FlightInstance.id.in_(chosen_ids)).order_by(FlightInstance.id).with_for_update()).all()
+            by_id = {row.id: row for row in locked_rows}
+            flights = [by_id[i] for i in chosen_ids if i in by_id]
 
         for flight in flights:
             if flight.status != SCHEDULED:
@@ -467,12 +473,24 @@ def draw_roster(db: Session, company: Company, user: AppUser, body: dict[str, An
         if type_row and not type_row.allow_scheduled and mode != "FREE":
             raise conflict("TYPE_NOT_SCHEDULED", f"{type_row.icao} 不允许执行定期航班")
         for idx, flight in enumerate(flights):
-            flight.status = HELD
-            flight.aircraft_id = aircraft.id
-            flight.pilot_id = user.id
-            flight.version += 1
-            if idx == 0:
-                flight.roster_id = None
+            res = db.execute(
+                update(FlightInstance)
+                .where(
+                    FlightInstance.id == flight.id,
+                    FlightInstance.status == SCHEDULED,
+                    FlightInstance.version == flight.version,
+                )
+                .values(
+                    status=HELD,
+                    aircraft_id=aircraft.id,
+                    pilot_id=user.id,
+                    roster_id=None if idx == 0 else flight.roster_id,
+                    version=flight.version + 1,
+                )
+            )
+            if res.rowcount != 1:
+                raise conflict("FLIGHT_TAKEN", f"{flight.flight_number} 已被抽取")
+            db.refresh(flight)
 
     expires = now + timedelta(minutes=LOCK_MINUTES)
     roster = Roster(company_id=company.id, user_id=user.id, aircraft_id=aircraft.id,
@@ -684,13 +702,20 @@ def _dt(value: Any) -> datetime | None:
 
 
 # ---------------------------------------------------------------- 落地与结算
+def lock_company(db: Session, company_id: str) -> Company:
+    company = db.scalar(select(Company).where(Company.id == company_id).with_for_update())
+    if not company:
+        raise not_found("COMPANY_NOT_FOUND", "公司不存在")
+    return company
+
+
 def land_flight(db: Session, company: Company, user: AppUser, flight_id: str,
                 body: dict[str, Any]) -> dict[str, Any]:
     flight = _owned_flight(db, company, user, flight_id)
     existing = db.scalar(select(Settlement).where(Settlement.flight_id == flight.id))
     if existing:
         return {"settlement": settlement_dict(existing), "idempotent": True}
-    if flight.status not in {IN_FLIGHT, HELD}:
+    if flight.status != IN_FLIGHT:
         raise conflict("FLIGHT_NOT_ACTIVE", "航班不在执行中")
     snapshot = snapshot_for(db, company, flight)
 
@@ -762,10 +787,13 @@ def land_flight(db: Session, company: Company, user: AppUser, flight_id: str,
         cost_mode = str(effective.get("reject_cost_mode") or "FULL").upper()
         _finalize_settlement(db, company, settlement, flight, float(evaluation.get("payout_factor") or 0.0),
                              action, cost_mode, policy_sources)
+        if action == "REJECT":
+            _release_rejected_flight(db, flight)
+        else:
+            _complete_flight(db, flight, aircraft, actual_arr)
         store.emit(db, company.id, "SETTLEMENT_READY", entity="settlement",
                    entity_id=settlement.id, payload={"flight_id": flight.id}, user_id=user.id)
 
-    _complete_flight(db, flight, aircraft, actual_arr)
     store.audit(db, company_id=company.id, actor=user, action="FLIGHT_LANDED",
                 entity="flight", entity_id=flight.id,
                 after={"settlement_id": settlement.id, "action": action})
@@ -777,6 +805,7 @@ def land_flight(db: Session, company: Company, user: AppUser, flight_id: str,
 
 def _write_advance(db: Session, company: Company, settlement: Settlement,
                    flight: FlightInstance, user: AppUser, amount: float) -> None:
+    company = lock_company(db, company.id)
     balance = company.balance
     balance += amount
     company.balance = balance
@@ -789,6 +818,7 @@ def _write_advance(db: Session, company: Company, settlement: Settlement,
 def _finalize_settlement(db: Session, company: Company, settlement: Settlement,
                          flight: FlightInstance, factor: float, action: str,
                          cost_mode: str, policy_sources: dict[str, str] | None = None) -> None:
+    company = lock_company(db, company.id)
     factor = max(0.0, min(1.0, float(factor)))
     revenue_items = settlement.revenue_items_json or []
     cost_items = settlement.cost_items_json or []
@@ -836,6 +866,7 @@ def _finalize_settlement(db: Session, company: Company, settlement: Settlement,
 
 def _recoup_advance(db: Session, company: Company, settlement: Settlement,
                     flight: FlightInstance, balance: float | None = None) -> float:
+    company = lock_company(db, company.id)
     current = company.balance if balance is None else balance
     amount = float(settlement.advance_amount or 0)
     if amount <= 0:
@@ -847,6 +878,29 @@ def _recoup_advance(db: Session, company: Company, settlement: Settlement,
                        entry_type="ADVANCE_RECOUP", direction="DEBIT", amount=round(amount, 2),
                        balance_after=round(current, 2), note="复核完成后冲回预付款"))
     return current
+
+
+def _release_rejected_flight(db: Session, flight: FlightInstance) -> None:
+    flight.status = ABANDONED
+    flight.version += 1
+    roster = db.get(Roster, flight.roster_id) if flight.roster_id else None
+    if roster:
+        leg = db.scalar(select(RosterLeg).where(RosterLeg.roster_id == roster.id,
+                                                RosterLeg.flight_id == flight.id))
+        if leg:
+            leg.status = CANCELLED
+            db.flush()
+        remaining = db.scalars(select(RosterLeg).where(
+            RosterLeg.roster_id == roster.id,
+            RosterLeg.status.in_([HELD, IN_FLIGHT]))).all()
+        if not remaining:
+            roster.status = CANCELLED
+            lock = db.scalar(select(AircraftLock).where(AircraftLock.roster_id == roster.id,
+                                                        AircraftLock.status == ACTIVE))
+            if lock:
+                lock.status = "RELEASED"
+                lock.released_at = utcnow()
+    db.flush()
 
 
 def _complete_flight(db: Session, flight: FlightInstance, aircraft: Aircraft,
@@ -901,12 +955,23 @@ def review_settlement(db: Session, company: Company, admin: AppUser, settlement_
             raise bad_request("FACTOR_REQUIRED", "WEIGHTED 必须提供 0–1 的 factor") from exc
         if not 0.0 <= factor <= 1.0:
             raise bad_request("FACTOR_RANGE", "factor 必须在 0–1")
-    flight = db.get(FlightInstance, settlement.flight_id)
+    flight = db.scalar(select(FlightInstance).where(FlightInstance.id == settlement.flight_id)
+                       .with_for_update())
     if not flight:
         raise not_found("FLIGHT_NOT_FOUND", "航班不存在")
+    aircraft = (
+        db.scalar(select(Aircraft).where(Aircraft.id == flight.aircraft_id).with_for_update())
+        if flight.aircraft_id else None
+    )
     cost_mode = str((settlement.policy_json or {}).get("reject_cost_mode") or "FULL").upper()
     before = settlement_dict(settlement)
     _finalize_settlement(db, company, settlement, flight, factor, action, cost_mode)
+    if action in {"ACCEPT", "WEIGHTED"}:
+        if aircraft and flight.status != COMPLETED:
+            rec = db.scalar(select(FlightRecord).where(FlightRecord.flight_id == flight.id))
+            _complete_flight(db, flight, aircraft, rec.actual_arr_utc if rec else utcnow())
+    elif action == "REJECT" and flight.status != COMPLETED:
+        _release_rejected_flight(db, flight)
     settlement.reviewed_by = admin.id
     settlement.reviewed_at = utcnow()
     settlement.review_reason = reason

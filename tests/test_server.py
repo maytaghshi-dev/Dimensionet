@@ -543,3 +543,101 @@ def test_xff_spoof_cannot_bypass_login_rate_limit(tmp_path: Path) -> None:
         assert res.status_code == 401
         assert res.json()["error"]["code"] == "LOGIN_RATE_LIMITED"
 
+
+def test_unstarted_held_flight_cannot_land(server: TestClient) -> None:
+    admin_headers, _ = admin_login(server)
+    create_user(server, admin_headers, "pilot_unstarted")
+    pilot = pilot_login(server, "pilot_unstarted")
+    flights = scheduled_flights(server, pilot)
+    leg = draw(server, pilot, flights[0]["id"])["legs"][0]
+    res = server.post(f"/api/v1/flights/{leg['id']}/landing", headers=pilot, json={
+        "actual_dep_utc": leg["scheduled_dep_utc"],
+        "actual_arr_utc": leg["scheduled_arr_utc"],
+        "fuel_used_kg": 3000,
+    })
+    assert res.status_code == 409
+    assert res.json()["error"]["code"] == "FLIGHT_NOT_ACTIVE"
+
+
+def test_review_and_reject_do_not_move_aircraft_until_approved(server: TestClient) -> None:
+    admin_headers, _ = admin_login(server)
+    create_user(server, admin_headers, "pilot_rev")
+    create_user(server, admin_headers, "pilot_rej")
+
+    pilot_rev = pilot_login(server, "pilot_rev")
+    leg_rev = ready_flight(server, pilot_rev)
+    res_rev = land(server, pilot_rev, leg_rev, anomaly_flags=["FUEL_JUMP"])
+    assert res_rev["settlement"]["status"] == "HELD"
+    aircraft_before = next(
+        a for a in server.get("/api/v1/aircraft", headers=pilot_rev).json()
+        if a["id"] == leg_rev["aircraft_id"]
+    )
+    assert aircraft_before["current_icao"] == leg_rev["dep_icao"]
+    assert server.get(f"/api/v1/flights/{leg_rev['id']}", headers=pilot_rev).json()["flight"]["status"] == "IN_FLIGHT"
+
+    approve = server.post(
+        f"/api/v1/admin/ops/review/{res_rev['settlement']['id']}",
+        headers=admin_headers,
+        json={"action": "WEIGHTED", "factor": 0.9, "reason": "核验通过"},
+    )
+    assert approve.status_code == 200, approve.text
+    aircraft_after = next(
+        a for a in server.get("/api/v1/aircraft", headers=pilot_rev).json()
+        if a["id"] == leg_rev["aircraft_id"]
+    )
+    assert aircraft_after["current_icao"] == leg_rev["arr_icao"]
+    assert server.get(f"/api/v1/flights/{leg_rev['id']}", headers=pilot_rev).json()["flight"]["status"] == "COMPLETED"
+
+    # REJECT 复核后飞机仍停留在起飞机场，并释放锁与班表
+    types = server.get("/api/v1/admin/fleet/types", headers=admin_headers).json()
+    chosen = next(item for item in types if item["icao"] == "A320")
+    ac_res = server.post("/api/v1/admin/fleet/aircraft", headers=admin_headers, json={
+        "registration": "B-9002", "type_id": chosen["id"], "base_icao": "ZBAA", "current_icao": "ZBAA",
+    })
+    assert ac_res.status_code == 200
+    pilot_rej = pilot_login(server, "pilot_rej")
+    zbaa_flight = next(f for f in scheduled_flights(server, pilot_rej, limit=10) if f["dep_icao"] == "ZBAA")
+    leg_rej = draw(server, pilot_rej, zbaa_flight["id"], aircraft_id=ac_res.json()["id"])["legs"][0]
+    assert server.post(f"/api/v1/flights/{leg_rej['id']}/start", headers=pilot_rej).status_code == 200
+    res_rej = land(server, pilot_rej, leg_rej, anomaly_flags=["FUEL_JUMP"])
+    assert res_rej["settlement"]["status"] == "HELD"
+    reject = server.post(
+        f"/api/v1/admin/ops/review/{res_rej['settlement']['id']}",
+        headers=admin_headers,
+        json={"action": "REJECT", "reason": "确认违规"},
+    )
+    assert reject.status_code == 200, reject.text
+    ac_rejected = next(
+        a for a in server.get("/api/v1/aircraft", headers=pilot_rej).json()
+        if a["id"] == ac_res.json()["id"]
+    )
+    assert ac_rejected["current_icao"] == leg_rej["dep_icao"]
+    assert ac_rejected["locked"] is False
+    assert server.get("/api/v1/roster/current", headers=pilot_rej).json()["roster"] is None
+
+
+def test_concurrent_same_flight_two_aircraft_only_one_winner(server: TestClient) -> None:
+    admin_headers, _ = admin_login(server)
+    for name in ("pilot_f1", "pilot_f2"):
+        create_user(server, admin_headers, name)
+    p1 = pilot_login(server, "pilot_f1")
+    p2 = pilot_login(server, "pilot_f2")
+    flights = scheduled_flights(server, p1, limit=5)
+    target = next(f for f in flights if f["dep_icao"] == "ZBAA")
+    types = server.get("/api/v1/admin/fleet/types", headers=admin_headers).json()
+    chosen = next(item for item in types if item["icao"] == "A320")
+    ac1 = next(a for a in server.get("/api/v1/aircraft", headers=p1).json() if a["current_icao"] == "ZBAA")["id"]
+    ac2 = server.post("/api/v1/admin/fleet/aircraft", headers=admin_headers, json={
+        "registration": "B-9003", "type_id": chosen["id"], "base_icao": "ZBAA", "current_icao": "ZBAA",
+    }).json()["id"]
+
+    def attempt(headers: dict[str, str], aircraft_id: str) -> int:
+        return server.post("/api/v1/roster/draw", headers=headers, json={
+            "flight_ids": [target["id"]], "max_legs": 1, "aircraft_id": aircraft_id,
+        }).status_code
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda args: attempt(*args), [(p1, ac1), (p2, ac2)]))
+    assert sorted(results) == [200, 409]
+
+

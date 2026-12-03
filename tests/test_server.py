@@ -493,3 +493,53 @@ def test_force_release_lock_abandons_flight(server: TestClient) -> None:
     detail = server.get(f"/api/v1/flights/{leg['id']}", headers=pilot).json()
     assert detail["flight"]["status"] == "ABANDONED"
     assert server.get("/api/v1/roster/current", headers=pilot).json()["roster"] is None
+
+
+def test_airports_require_auth_and_bootstrap_hides_password(server: TestClient) -> None:
+    assert server.get("/api/v1/airports").status_code == 401
+    assert server.get("/api/v1/admin/network/airports").status_code == 401
+    assert "bootstrap_password" not in server.app.state.bootstrap_info
+    admin_headers, _ = admin_login(server)
+    create_user(server, admin_headers, "pilot_air")
+    pilot = pilot_login(server, "pilot_air")
+    assert server.get("/api/v1/airports", headers=pilot).status_code == 200
+    assert server.get("/api/v1/admin/network/airports", headers=admin_headers).status_code == 200
+
+
+def test_production_requires_explicit_secret_and_bootstrap_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AOC_ENV", "production")
+    monkeypatch.delenv("AOC_SECRET", raising=False)
+    monkeypatch.setenv("AOC_SERVER_HOME", str(tmp_path))
+    with pytest.raises(RuntimeError):
+        Settings.from_env()
+
+    monkeypatch.setenv("AOC_SECRET", "prod-secret-" + "y" * 40)
+    settings = make_settings(tmp_path)
+    settings.env = "production"
+    settings.bootstrap_password = ""
+    app = create_app(settings)
+    with pytest.raises(RuntimeError):
+        with TestClient(app):
+            pass
+
+
+def test_xff_spoof_cannot_bypass_login_rate_limit(tmp_path: Path) -> None:
+    app = create_app(make_settings(tmp_path, max_failures=2))
+    with TestClient(app) as client:
+        for idx in range(2):
+            res = client.post(
+                "/api/v1/admin/auth/login",
+                headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+                json={"username": "admin", "password": "bad"},
+            )
+            assert res.status_code == 401
+        res = client.post(
+            "/api/v1/admin/auth/login",
+            headers={"X-Forwarded-For": "198.51.100.99"},
+            json={"username": "admin", "password": ADMIN_PASSWORD},
+        )
+        assert res.status_code == 401
+        assert res.json()["error"]["code"] == "LOGIN_RATE_LIMITED"
+

@@ -40,6 +40,9 @@ def repo_root() -> Path:
 class Settings:
     database_url: str = ""
     secret: str = ""
+    env: str = "development"
+    trusted_proxies: list[str] = field(default_factory=list)
+    cors_allow_localhost: bool = False
     admin_static_dir: Path = field(default_factory=lambda: repo_root() / "apps" / "admin-web" / "dist")
     cookie_name: str = "aoc_admin_session"
     cookie_secure: bool = False
@@ -66,6 +69,8 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         root = repo_root()
+        env = os.environ.get("AOC_ENV", "development").strip().lower() or "development"
+        is_prod = env in {"prod", "production"}
         home = Path(os.environ.get("AOC_SERVER_HOME", str(root / "out" / "server")))
         database_url = os.environ.get("AOC_DATABASE_URL", "").strip()
         if not database_url:
@@ -73,15 +78,20 @@ class Settings:
             database_url = f"sqlite+pysqlite:///{(home / 'aoc-server.sqlite').as_posix()}"
         secret = os.environ.get("AOC_SECRET", "").strip()
         if not secret:
-            # 开发期固定回退值仅用于本机；生产必须显式配置，否则每次重启会话失效。
-            secret = "dev-only-aoc-secret-" + str(root)
+            if is_prod or (not database_url.startswith("sqlite") and not _bool("AOC_ALLOW_DEV_SECRET", False)):
+                raise RuntimeError("AOC_SECRET must be set explicitly in production / non-SQLite environments")
+            # 开发期生成临时随机密钥，禁止固定可预测字符串。
+            secret = new_secret()
         static_dir = Path(os.environ.get("AOC_ADMIN_STATIC_DIR", str(root / "apps" / "admin-web" / "dist")))
         return cls(
             database_url=database_url,
             secret=secret,
+            env=env,
+            trusted_proxies=_list("AOC_TRUSTED_PROXIES", []),
+            cors_allow_localhost=_bool("AOC_CORS_ALLOW_LOCALHOST", False),
             admin_static_dir=static_dir,
             cookie_name=os.environ.get("AOC_COOKIE_NAME", "aoc_admin_session"),
-            cookie_secure=_bool("AOC_COOKIE_SECURE", False),
+            cookie_secure=_bool("AOC_COOKIE_SECURE", is_prod),
             session_idle_minutes=_int("AOC_SESSION_IDLE_MINUTES", 30),
             session_absolute_hours=_int("AOC_SESSION_ABSOLUTE_HOURS", 12),
             access_token_minutes=_int("AOC_ACCESS_TOKEN_MINUTES", 120),

@@ -90,6 +90,7 @@ def list_aircraft(ctx: UserContext = Depends(current_user),
 
 @router.get("/airports")
 def list_airports(q: str | None = None, limit: int = Query(50, le=200),
+                  ctx: UserContext = Depends(current_user),
                   db: Session = Depends(get_db)) -> list[dict]:
     query = select(Airport)
     if q:

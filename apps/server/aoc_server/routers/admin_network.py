@@ -56,6 +56,7 @@ def schedule_dict(row: ScheduleTemplate, route: NetworkRoute | None = None) -> d
 
 @router.get("/airports")
 def airports(q: str | None = None, limit: int = Query(100, le=500),
+             ctx: AdminContext = Depends(require_admin_or_dispatcher),
              db: Session = Depends(get_db)) -> list[dict]:
     query = select(Airport)
     if q:

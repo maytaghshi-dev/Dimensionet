@@ -79,10 +79,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.login_throttle = LoginThrottle(settings.login_max_failures,
                                              settings.login_window_seconds)
 
-    if settings.cors_origins:
+    if settings.cors_origins or settings.cors_allow_localhost:
+        origin_regex = (
+            r"^(http://(127\.0\.0\.1|localhost)(:\d+)?|https?://tauri\.localhost|tauri://localhost)$"
+            if settings.cors_allow_localhost else None
+        )
         app.add_middleware(
             CORSMiddleware, allow_origins=settings.cors_origins,
-            allow_origin_regex=r"^(http://(127\.0\.0\.1|localhost)(:\d+)?|https?://tauri\.localhost|tauri://localhost)$",
+            allow_origin_regex=origin_regex,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
             allow_headers=["Authorization", "Content-Type", "X-CSRF-Token",

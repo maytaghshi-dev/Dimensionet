@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import threading
@@ -147,11 +148,35 @@ class AdminContext:
     session: WebSession
 
 
+def _is_trusted_proxy(peer: str, trusted_proxies: list[str]) -> bool:
+    if not peer or not trusted_proxies:
+        return False
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return peer in trusted_proxies
+    for entry in trusted_proxies:
+        try:
+            if "/" in entry:
+                if peer_ip in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif peer_ip == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            if peer == entry:
+                return True
+    return False
+
+
 def _client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else ""
+    peer = request.client.host if request.client else ""
+    settings = getattr(getattr(request.app, "state", None), "settings", None)
+    trusted = list(getattr(settings, "trusted_proxies", []) or [])
+    if _is_trusted_proxy(peer, trusted):
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            return forwarded.split(",")[0].strip()
+    return peer
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> UserContext:

@@ -976,6 +976,23 @@ def create_app(config: CoreConfig) -> FastAPI:
     def ops_audit(limit: int = Query(default=100, ge=1, le=500)):
         return {"items": service.ops.audit_log(limit)}
 
+    # ---------------- 联机闭环与持久 Outbox ----------------
+    @app.get("/local/online/status")
+    def online_status():
+        return service.online_status()
+
+    @app.post("/local/online/bind")
+    def online_bind(body: dict[str, Any]):
+        return service.bind_online_flight(body or {})
+
+    @app.delete("/local/online/bind")
+    def online_unbind():
+        return service.clear_online_binding()
+
+    @app.post("/local/online/outbox/ack")
+    def online_outbox_ack(body: dict[str, Any]):
+        return service.ack_online_outbox(list((body or {}).get("results") or []))
+
     # ---------------- 静态 SPA ----------------
     assets = static_dir / "assets"
     if assets.exists():

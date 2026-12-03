@@ -187,6 +187,33 @@ CREATE TABLE IF NOT EXISTS flight_event (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_event_flight ON flight_event(flight_record_id, t_offset_ms);
+CREATE TABLE IF NOT EXISTS online_binding (
+    id TEXT PRIMARY KEY,
+    server_url TEXT NOT NULL,
+    flight_id TEXT NOT NULL,
+    roster_id TEXT,
+    flight_number TEXT,
+    dep_icao TEXT,
+    arr_icao TEXT,
+    scheduled_dep_utc TEXT,
+    scheduled_arr_utc TEXT,
+    started_at_utc TEXT,
+    briefing_json TEXT,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS online_outbox (
+    id TEXT PRIMARY KEY,
+    server_url TEXT NOT NULL,
+    flight_id TEXT NOT NULL,
+    item_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_online_outbox_status ON online_outbox(status, created_at);
 """
 
 FLIGHT_DDL = ";".join(
@@ -696,3 +723,103 @@ class Database:
             dst.close()
             src.close()
         return target
+
+    # -- online binding & persistent outbox (HY3-P0-06) -------------------
+    def get_online_binding(self) -> dict[str, Any] | None:
+        with self.session() as con:
+            row = con.execute("select * from online_binding where id='active'").fetchone()
+        if not row:
+            return None
+        item = dict(row)
+        raw = item.pop("briefing_json", None)
+        try:
+            item["briefing"] = json.loads(raw) if raw else None
+        except json.JSONDecodeError:
+            item["briefing"] = None
+        return item
+
+    def set_online_binding(self, data: dict[str, Any]) -> dict[str, Any]:
+        stamp = utcnow()
+        briefing_raw = _json(data.get("briefing"), None) if data.get("briefing") is not None else None
+        with self.session() as con:
+            con.execute(
+                "insert or replace into online_binding("
+                "id, server_url, flight_id, roster_id, flight_number, dep_icao, arr_icao, "
+                "scheduled_dep_utc, scheduled_arr_utc, started_at_utc, briefing_json, updated_at"
+                ") values('active',?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(data.get("server_url") or ""),
+                    str(data.get("flight_id") or ""),
+                    data.get("roster_id"),
+                    data.get("flight_number"),
+                    data.get("dep_icao"),
+                    data.get("arr_icao"),
+                    data.get("scheduled_dep_utc"),
+                    data.get("scheduled_arr_utc"),
+                    data.get("started_at_utc") or stamp,
+                    briefing_raw,
+                    stamp,
+                ),
+            )
+        return self.get_online_binding() or {}
+
+    def clear_online_binding(self) -> bool:
+        with self.session() as con:
+            return con.execute("delete from online_binding where id='active'").rowcount > 0
+
+    def enqueue_outbox(self, item_id: str, server_url: str, flight_id: str,
+                       item_type: str, payload: dict[str, Any]) -> None:
+        with self.session() as con:
+            con.execute(
+                "insert or ignore into online_outbox("
+                "id, server_url, flight_id, item_type, payload_json, status, attempts, created_at"
+                ") values(?,?,?,?,?,'PENDING',0,?)",
+                (item_id, server_url, flight_id, item_type.upper(), _json(payload, {}), utcnow()),
+            )
+
+    def list_outbox(self, *, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        sql = "select * from online_outbox where 1=1"
+        args: list[Any] = []
+        if status:
+            sql += " and status=?"
+            args.append(status.upper())
+        sql += " order by created_at asc, rowid asc limit ?"
+        args.append(max(1, min(500, int(limit or 100))))
+        with self.session() as con:
+            rows = con.execute(sql, tuple(args)).fetchall()
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["payload"] = json.loads(item.pop("payload_json") or "{}")
+            except json.JSONDecodeError:
+                item["payload"] = {}
+            out.append(item)
+        return out
+
+    def ack_outbox(self, results: list[dict[str, Any]]) -> None:
+        stamp = utcnow()
+        with self.session() as con:
+            for item in results:
+                item_id = str(item.get("id") or "")
+                if not item_id:
+                    continue
+                outcome = str(item.get("status") or "").lower()
+                if outcome in {"ok", "duplicate"}:
+                    con.execute(
+                        "update online_outbox set status='SENT', sent_at=?, last_error=NULL, "
+                        "attempts=attempts+1 where id=?",
+                        (stamp, item_id),
+                    )
+                else:
+                    row = con.execute(
+                        "select attempts from online_outbox where id=?", (item_id,),
+                    ).fetchone()
+                    attempts = int(row["attempts"] if row else 0) + 1
+                    retryable = item.get("retryable", True)
+                    next_status = "FAILED" if (not retryable or attempts >= 10) else "PENDING"
+                    err = str(item.get("message") or item.get("code") or "sync failed")[:300]
+                    con.execute(
+                        "update online_outbox set status=?, attempts=?, last_error=? where id=?",
+                        (next_status, attempts, err, item_id),
+                    )

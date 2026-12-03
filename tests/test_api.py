@@ -474,3 +474,84 @@ def test_notifications_latest_returns_newest_first(app_client):
     assert asc[0]["title"] == "OLD_RJGG"
     assert desc[0]["title"] == "NEW_ZBAA"
 
+
+def test_online_binding_records_outbox_and_flushes_to_server(app_client, navdata_path, tmp_path):
+    """HY3-P0-06：本地录制结束后自动入本地 Outbox，经 /sync/batch 结算后再 ack。"""
+    import sys
+    from fastapi.testclient import TestClient
+
+    server_dir = ROOT / "apps" / "server"
+    if str(server_dir) not in sys.path:
+        sys.path.insert(0, str(server_dir))
+
+    from aoc_server.config import Settings
+    from aoc_server.main import create_app
+
+    dist = tmp_path / "dist"
+    dist.mkdir(exist_ok=True)
+    (dist / "index.html").write_text("<div>admin</div>", encoding="utf-8")
+    srv_app = create_app(Settings(
+        database_url=f"sqlite+pysqlite:///{(tmp_path / 'e2e.sqlite').as_posix()}",
+        secret="e2e-test-secret-" + "x" * 32,
+        admin_static_dir=dist,
+        bootstrap_password="admin12345",
+        seed_demo=True,
+        briefing_weather_enabled=False,
+    ))
+
+    with TestClient(srv_app) as srv:
+        adm = srv.post("/api/v1/admin/auth/login", json={"username": "admin", "password": "admin12345"})
+        csrf = {"X-CSRF-Token": adm.json()["csrf_token"]}
+        assert srv.post("/api/v1/admin/users", headers=csrf, json={
+            "username": "e2epilot", "password": "pilot12345", "role": "PILOT",
+        }).status_code == 200
+        tok = srv.post("/api/v1/auth/login", json={
+            "username": "e2epilot", "password": "pilot12345",
+        }).json()["access_token"]
+        pilot_h = {"Authorization": f"Bearer {tok}"}
+
+        flights = srv.get("/api/v1/flights", params={"status": "SCHEDULED", "limit": 5}, headers=pilot_h).json()
+        target = flights[0]
+        roster = srv.post("/api/v1/roster/draw", headers=pilot_h, json={"flight_ids": [target["id"]], "max_legs": 1}).json()
+        leg = roster["legs"][0]
+        started = srv.post(f"/api/v1/flights/{leg['id']}/start", headers=pilot_h).json()
+
+        app_client.put("/local/settings", json={"navdata_path": str(navdata_path)})
+        bind_res = app_client.post("/local/online/bind", json={
+            "server_url": "http://127.0.0.1:8080",
+            "flight_id": leg["id"],
+            "roster_id": roster["id"],
+            "flight_number": leg["flight_number"],
+            "dep_icao": leg["dep_icao"],
+            "arr_icao": leg["arr_icao"],
+            "briefing": started["briefing"],
+        })
+        assert bind_res.status_code == 200
+        latest_notice = app_client.get("/local/notifications?include_acked=1&limit=1&latest=1").json()["items"][0]
+        assert latest_notice["kind"] == "DISPATCH_BRIEFING"
+
+        service = app_client.app.state.service
+        service.flights.start(flight_id="local-e2e-rec", started_at="2026-10-20T00:00:00Z", manual=True)
+        service.flights.ingest(make_points())
+        recorded = service.flights.stop()
+        assert recorded["status"] == "COMPLETED"
+
+        status = app_client.get("/local/online/status").json()
+        assert status["binding"] is None
+        pending = status["pending"]
+        assert [p["item_type"] for p in pending] == ["TRACK", "LANDING"]
+
+        batch = srv.post("/api/v1/sync/batch", headers=pilot_h, json={
+            "items": [{"id": p["id"], "type": p["item_type"], "payload": p["payload"]} for p in pending],
+        })
+        assert batch.status_code == 200, batch.text
+        results = batch.json()["results"]
+        assert [r["status"] for r in results] == ["ok", "ok"]
+
+        ack = app_client.post("/local/online/outbox/ack", json={"results": results})
+        assert ack.status_code == 200
+        assert ack.json()["pending"] == []
+        assert all(row["status"] == "SENT" for row in ack.json()["items"])
+        assert srv.get(f"/api/v1/flights/{leg['id']}", headers=pilot_h).json()["flight"]["status"] == "COMPLETED"
+
+

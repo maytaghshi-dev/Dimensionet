@@ -35,7 +35,65 @@ export interface OnlineRoster {
   status: string;
   expires_at: string;
   aircraft: { registration: string; current_icao: string; type?: { icao: string } } | null;
+  lock?: { id: string } | null;
   legs: Array<OnlineFlight & { leg_status: string; sequence: number }>;
+}
+
+export interface DispatchBriefing {
+  flight_id: string;
+  flight_number: string;
+  dep_icao: string;
+  arr_icao: string;
+  aircraft_reg: string | null;
+  eobt_utc: string;
+  aobt_utc: string;
+  delay_minutes: number;
+  punctuality: string;
+  sta_utc: string | null;
+  eta_utc: string;
+  block_minutes: number;
+  weather: {
+    dep_metar: string | null;
+    arr_metar: string | null;
+    hazards: Array<{ kind: string; icao: string; summary: string }>;
+  };
+  destination: {
+    icao: string;
+    city: string;
+    foods: string[];
+    tips: string[];
+  };
+  enroute_pois: Array<{
+    name: string;
+    note: string;
+    side: string;
+    offset_nm: number;
+    progress_pct: number;
+  }>;
+  message_zh: string;
+  acars_telex: string;
+  generated_at: string;
+}
+
+export interface OutboxBatchItem {
+  id: string;
+  server_url: string;
+  flight_id: string;
+  item_type: string;
+  payload: Record<string, unknown>;
+  status: string;
+  attempts: number;
+  last_error?: string | null;
+  created_at: string;
+  sent_at?: string | null;
+}
+
+export interface OutboxBatchResult {
+  id: string;
+  status: string;
+  code?: string;
+  message?: string;
+  retryable?: boolean;
 }
 
 export interface OnlineState {
@@ -202,4 +260,41 @@ export async function onlineSync(state: OnlineState, cursor: number): Promise<{
     payload: Record<string, unknown> | null; created_at: string }>;
 }> {
   return onlineRequest(state, `/api/v1/sync?cursor=${cursor}&limit=100`);
+}
+
+export async function onlineStartFlight(state: OnlineState, flightId: string): Promise<{
+  flight: OnlineFlight;
+  already_started?: boolean;
+  briefing?: DispatchBriefing;
+}> {
+  return onlineRequest(state, `/api/v1/flights/${flightId}/start`, {
+    method: "POST",
+  }, `start-${flightId}`);
+}
+
+export async function onlineBriefing(state: OnlineState, flightId: string): Promise<DispatchBriefing> {
+  return onlineRequest<DispatchBriefing>(state, `/api/v1/flights/${flightId}/briefing`);
+}
+
+export async function onlineAbandonFlight(state: OnlineState, flightId: string, reason?: string): Promise<void> {
+  await onlineRequest(state, `/api/v1/flights/${flightId}/abandon`, {
+    method: "POST",
+    body: JSON.stringify({ reason: reason || "客户端取消" }),
+  });
+}
+
+export async function onlineSyncBatch(state: OnlineState, items: OutboxBatchItem[]): Promise<{
+  results: OutboxBatchResult[];
+  server_time: string;
+}> {
+  return onlineRequest(state, "/api/v1/sync/batch", {
+    method: "POST",
+    body: JSON.stringify({
+      items: items.map((item) => ({
+        id: item.id,
+        type: item.item_type,
+        payload: item.payload,
+      })),
+    }),
+  });
 }

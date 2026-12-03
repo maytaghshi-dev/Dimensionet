@@ -154,7 +154,7 @@ class PersonalService:
 
     def _wire_ops_hooks(self) -> None:
         self.flights.ops_context = self.ops.context_for_recording
-        self.flights.on_finalized = self.ops.on_flight_finalized
+        self.flights.on_finalized = self._on_flight_finalized
         # 1.6：改绑「无主自动开录」时回填推出定稿值（推出可能发生在任务开始之前）
         self.ops.pushback_provider = self._pushback_snapshot
         # §36 兜底 C：navdata 可能在 ops 建好之前就被读过，这里补一次覆盖
@@ -1550,6 +1550,93 @@ class PersonalService:
         self.ops = OpsService(self.db, lambda: self.nav, self.catalog)
         self._wire_ops_hooks()
         return {"ok": True, "settings": self._settings}
+
+    # -- online binding & persistent outbox (HY3-P0-06) -------------------
+    def online_status(self) -> dict[str, Any]:
+        return {
+            "binding": self.db.get_online_binding(),
+            "pending": self.db.list_outbox(status="PENDING"),
+            "items": self.db.list_outbox(limit=50),
+        }
+
+    def bind_online_flight(self, data: dict[str, Any]) -> dict[str, Any]:
+        server_url = str(data.get("server_url") or "").strip().rstrip("/")
+        flight_id = str(data.get("flight_id") or "").strip()
+        if not server_url or not flight_id:
+            raise ValueError("缺少 server_url 或 flight_id")
+        binding = self.db.set_online_binding({**data, "server_url": server_url, "flight_id": flight_id})
+        briefing = data.get("briefing")
+        if isinstance(briefing, dict) and briefing.get("message_zh"):
+            fnum = str(data.get("flight_number") or flight_id)
+            dep = str(data.get("dep_icao") or "????")
+            arr = str(data.get("arr_icao") or "????")
+            self.ops._create_notice(
+                kind="DISPATCH_BRIEFING",
+                flight_record_id=flight_id,
+                airport_icao=arr,
+                title=f"{fnum} 签派放行 · {dep}→{arr}",
+                body=str(briefing["message_zh"]),
+                payload={"briefing": briefing},
+            )
+        return {"binding": binding}
+
+    def clear_online_binding(self) -> dict[str, Any]:
+        return {"cleared": self.db.clear_online_binding()}
+
+    def ack_online_outbox(self, results: list[dict[str, Any]]) -> dict[str, Any]:
+        self.db.ack_outbox(results or [])
+        return {
+            "pending": self.db.list_outbox(status="PENDING"),
+            "items": self.db.list_outbox(limit=50),
+        }
+
+    def _on_flight_finalized(self, flight: dict[str, Any]) -> None:
+        self.ops.on_flight_finalized(flight)
+        binding = self.db.get_online_binding()
+        if not binding or flight.get("status") != "COMPLETED":
+            return
+        fid = str(binding["flight_id"])
+        server_url = str(binding["server_url"])
+        track = self.get_track(flight["id"]) or {}
+        pts = track.get("points") or []
+        if pts:
+            step = max(1, len(pts) // 360)
+            compact = [
+                {
+                    "t": p.get("t"), "lat": p.get("lat"), "lon": p.get("lon"),
+                    "alt_ft": p.get("alt_ft"), "gs_kt": p.get("gs_kt"),
+                    "vs_fpm": p.get("vs_fpm"), "hdg_true": p.get("hdg_true"),
+                }
+                for p in pts[::step]
+            ]
+            if compact[-1] != pts[-1]:
+                last = pts[-1]
+                compact.append({
+                    "t": last.get("t"), "lat": last.get("lat"), "lon": last.get("lon"),
+                    "alt_ft": last.get("alt_ft"), "gs_kt": last.get("gs_kt"),
+                    "vs_fpm": last.get("vs_fpm"), "hdg_true": last.get("hdg_true"),
+                })
+            chunks = [{"seq": idx + 1, "points": compact[i:i + 150]}
+                      for idx, i in enumerate(range(0, min(len(compact), 450), 150))]
+            self.db.enqueue_outbox(
+                f"{fid}:TRACK", server_url, fid, "TRACK",
+                {"flight_id": fid, "chunks": chunks},
+            )
+        landing_payload = {
+            "flight_id": fid,
+            "actual_dep_utc": flight.get("block_off_utc") or flight.get("takeoff_utc") or binding.get("started_at_utc"),
+            "actual_arr_utc": flight.get("block_on_utc") or flight.get("landing_utc"),
+            "fuel_used_kg": flight.get("fuel_used_kg"),
+            "data_gap_seconds": flight.get("data_gap_seconds") or 0,
+            "anomaly_flags": flight.get("anomaly_flags") or [],
+            "landing": {
+                "vs_fpm": flight.get("touchdown_vs_fpm"),
+                "g_force": flight.get("touchdown_g"),
+                "runway": flight.get("runway_ident"),
+            },
+        }
+        self.db.enqueue_outbox(f"{fid}:LANDING", server_url, fid, "LANDING", landing_payload)
+        self.db.clear_online_binding()
 
 
 def _deep_merge(base: dict, patch: dict) -> dict:

@@ -39,4 +39,8 @@
     <DefineConstants>$(DefineConstants);HAVE_SIMCONNECT</DefineConstants>
   </PropertyGroup>
 
+  <Target Name="EnsureSimConnectSdk" BeforeTargets="CoreCompile" Condition="'$(RequireSimConnect)' == 'true' and !Exists('$(SimConnectDll)')">
+    <Error Text="SimConnect SDK DLL not found at '$(SimConnectDll)'. Refusing to build placeholder SimLink when RequireSimConnect=true." />
+  </Target>
+
 </Project>

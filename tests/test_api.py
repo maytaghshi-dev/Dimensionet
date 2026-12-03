@@ -436,3 +436,41 @@ def test_runway_override_endpoints(app_client, navdata_path):
 
     bad = app_client.put("/local/navdata/runway-overrides/ZBAA/18", json={"length_m": 1})
     assert bad.status_code == 422
+
+
+def test_local_runtime_requires_token_and_host_guard(app_client):
+    """本地安全边界：/local/runtime 需令牌且脱敏；非 loopback Host 返回 403。"""
+    import json
+
+    paths = app_client.app.state.paths
+    paths.runtime.write_text(
+        json.dumps({"port": 8765, "token": "secret-tok", "simlink_token": "sl-tok"}),
+        encoding="utf-8",
+    )
+    unauth = app_client.get("/local/runtime", headers={"X-AOC-Token": ""})
+    assert unauth.status_code == 401
+    ok = app_client.get("/local/runtime")
+    assert ok.status_code == 200
+    assert ok.json() == {"port": 8765}
+
+    bad_host = app_client.get("/local/health", headers={"Host": "evil.example.com:8765"})
+    assert bad_host.status_code == 403
+    assert bad_host.json()["code"] == "HOST_FORBIDDEN"
+
+
+def test_notifications_latest_returns_newest_first(app_client):
+    """C-02：StandOverlay 传入 latest=1 时返回最新到达通知而非最早一条。"""
+    service = app_client.app.state.service
+    service.ops._create_notice(
+        kind="ARRIVAL", flight_record_id="f-old", airport_icao="RJGG",
+        title="OLD_RJGG", body="old", payload={},
+    )
+    service.ops._create_notice(
+        kind="ARRIVAL", flight_record_id="f-new", airport_icao="ZBAA",
+        title="NEW_ZBAA", body="new", payload={},
+    )
+    asc = app_client.get("/local/notifications?include_acked=1&limit=1").json()["items"]
+    desc = app_client.get("/local/notifications?include_acked=1&limit=1&latest=1").json()["items"]
+    assert asc[0]["title"] == "OLD_RJGG"
+    assert desc[0]["title"] == "NEW_ZBAA"
+

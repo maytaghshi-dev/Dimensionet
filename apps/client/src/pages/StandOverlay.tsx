@@ -19,7 +19,7 @@ export function StandOverlay() {
     const tick = async () => {
       try {
         const res = await api<{ items: StandNotice[] }>(
-          "/local/notifications?include_acked=1&limit=1");
+          "/local/notifications?include_acked=1&limit=1&latest=1");
         if (alive) {
           setNotice(res.items[0] || null);
           setError(null);

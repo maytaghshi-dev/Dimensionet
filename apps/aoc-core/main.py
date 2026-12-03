@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -67,7 +68,23 @@ from aoc_protocol.schemas import (  # noqa: E402
 )
 
 log = logging.getLogger("aoc-core")
-PUBLIC_PATHS = {"/local/bootstrap", "/local/health", "/healthz", "/readyz", "/local/runtime"}
+PUBLIC_PATHS = {"/local/bootstrap", "/local/health", "/healthz", "/readyz"}
+
+
+def _is_loopback_host(request: Request) -> bool:
+    raw = (request.headers.get("host") or "").strip()
+    if not raw:
+        return True
+    if raw.startswith("["):
+        host = raw[1:].split("]", 1)[0]
+    else:
+        host = raw.rsplit(":", 1)[0]
+    host = host.lower()
+    if host in {"127.0.0.1", "localhost", "::1"}:
+        return True
+    if host == "testserver" and request.client is not None and request.client.host == "testclient":
+        return True
+    return False
 
 
 @dataclass
@@ -170,6 +187,10 @@ def create_app(config: CoreConfig) -> FastAPI:
     @app.middleware("http")
     async def auth_and_request_id(request: Request, call_next):
         request_id = secrets.token_hex(8)
+        if not _is_loopback_host(request):
+            return JSONResponse(status_code=403, content={
+                "code": "HOST_FORBIDDEN", "message": "仅允许本机 loopback 访问",
+                "request_id": request_id})
         if request.method == "OPTIONS":
             response = await call_next(request)
             response.headers["X-Request-ID"] = request_id
@@ -177,9 +198,9 @@ def create_app(config: CoreConfig) -> FastAPI:
         path = request.url.path
         if path.startswith("/local") and path not in PUBLIC_PATHS:
             supplied = request.headers.get("X-AOC-Token") or request.headers.get("Authorization", "").removeprefix("Bearer ")
-            if supplied != token:
+            if not supplied or not hmac.compare_digest(supplied, token):
                 return JSONResponse(status_code=401, content={
-                    "code": "AUTH_INVALID", "message": "本地令牌无效，请重新打开 AOC 客户端",
+                    "code": "AUTH_INVALID", "message": "本地令牌无效，请重新打开 Dimensionet 客户端",
                     "request_id": request_id})
         response = await call_next(request)
         response.headers["X-Request-ID"] = request_id
@@ -249,7 +270,10 @@ def create_app(config: CoreConfig) -> FastAPI:
 
     @app.get("/local/runtime")
     def runtime():
-        return _read_json(paths.runtime) or {}
+        data = dict(_read_json(paths.runtime) or {})
+        data.pop("token", None)
+        data.pop("simlink_token", None)
+        return data
 
     # ---------------- 系统 ----------------
     @app.post("/local/system/open-external")
@@ -624,9 +648,10 @@ def create_app(config: CoreConfig) -> FastAPI:
 
     @app.get("/local/notifications")
     def notifications(since: int | None = None, limit: int = 50,
-                      include_acked: bool = False):
+                      include_acked: bool = False, latest: bool = False):
         """游标拉取（Tauri Rust / 便携启动器 / 前端共用一条队列，§6）。"""
-        items = service.ops.list_notices(since=since, limit=limit, include_acked=include_acked)
+        items = service.ops.list_notices(since=since, limit=limit,
+                                       include_acked=include_acked, latest=latest)
         return {"items": items, "cursor": items[-1]["seq"] if items else (since or 0)}
 
     @app.post("/local/notifications/{notice_id}/ack")

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -58,10 +59,9 @@ internal static class Program
         app.Use(async (ctx, next) =>
         {
             var path = ctx.Request.Path.Value ?? "";
-            bool protectedPath = path.StartsWith("/status") || path.StartsWith("/samples")
-                                 || path.StartsWith("/events") || path.StartsWith("/command")
-                                 || path.StartsWith("/latest");
-            if (protectedPath && ctx.Request.Headers["X-SimLink-Token"] != token)
+            bool isHealth = path.Equals("/health", StringComparison.OrdinalIgnoreCase);
+            var supplied = ctx.Request.Headers["X-SimLink-Token"].ToString();
+            if (!isHealth && !FixedTimeEquals(supplied, token))
             {
                 ctx.Response.StatusCode = 401;
                 await ctx.Response.WriteAsJsonAsync(new { code = "AUTH_INVALID", message = "bad simlink token" });
@@ -175,5 +175,12 @@ internal static class Program
                 d[key] = "1";
         }
         return d;
+    }
+
+    private static bool FixedTimeEquals(string a, string b)
+    {
+        var aBytes = Encoding.UTF8.GetBytes(a);
+        var bBytes = Encoding.UTF8.GetBytes(b);
+        return aBytes.Length == bBytes.Length && CryptographicOperations.FixedTimeEquals(aBytes, bBytes);
     }
 }

@@ -1626,7 +1626,7 @@ class OpsService:
         return row
 
     def list_notices(self, *, since: int | None = None, limit: int = 50,
-                     include_acked: bool = False) -> list[dict[str, Any]]:
+                     include_acked: bool = False, latest: bool = False) -> list[dict[str, Any]]:
         sql = "select rowid as seq, * from flight_notice where 1=1"
         args: list[Any] = []
         if since:
@@ -1634,7 +1634,7 @@ class OpsService:
             args.append(int(since))
         if not include_acked:
             sql += " and ack_by is null"
-        sql += " order by rowid limit ?"
+        sql += " order by rowid desc limit ?" if latest else " order by rowid limit ?"
         args.append(max(1, min(200, int(limit or 50))))
         out = []
         for row in self._rows(sql, tuple(args)):

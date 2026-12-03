@@ -132,21 +132,45 @@ export async function logoutOnline(state: OnlineState): Promise<void> {
   saveOnline(null);
 }
 
+let inflightRefresh: {
+  token: string;
+  promise: Promise<{ access_token: string; refresh_token: string }>;
+} | null = null;
+
+async function refreshTokens(state: OnlineState, usedRefresh: string): Promise<void> {
+  if (!inflightRefresh || inflightRefresh.token !== usedRefresh) {
+    const promise = fetch(`${state.server}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: usedRefresh }),
+    })
+      .then((res) => parse<{ access_token: string; refresh_token: string }>(res))
+      .then((data) => {
+        saveOnline({ ...state, accessToken: data.access_token, refreshToken: data.refresh_token });
+        return data;
+      })
+      .finally(() => {
+        if (inflightRefresh?.promise === promise) inflightRefresh = null;
+      });
+    inflightRefresh = { token: usedRefresh, promise };
+  }
+  const data = await inflightRefresh.promise;
+  state.accessToken = data.access_token;
+  state.refreshToken = data.refresh_token;
+}
+
 export async function onlineRequest<T>(state: OnlineState, path: string,
                                        init: RequestInit = {},
                                        idempotencyKey?: string): Promise<T> {
+  const usedAccess = state.accessToken;
+  const usedRefresh = state.refreshToken;
   try {
-    return await rawRequest<T>(state.server, path, state.accessToken, init, idempotencyKey);
+    return await rawRequest<T>(state.server, path, usedAccess, init, idempotencyKey);
   } catch (err) {
-    if (!(err instanceof OnlineError) || err.status !== 401 || !state.refreshToken) throw err;
-    const res = await fetch(`${state.server}/api/v1/auth/refresh`, {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refresh_token: state.refreshToken }),
-    });
-    const data = await parse<{ access_token: string; refresh_token: string }>(res);
-    state.accessToken = data.access_token;
-    state.refreshToken = data.refresh_token;
-    saveOnline(state);
+    if (!(err instanceof OnlineError) || err.status !== 401 || !usedRefresh) throw err;
+    if (!state.accessToken || state.accessToken === usedAccess) {
+      await refreshTokens(state, usedRefresh);
+    }
     return rawRequest<T>(state.server, path, state.accessToken, init, idempotencyKey);
   }
 }

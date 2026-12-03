@@ -100,6 +100,10 @@ class Settings(Model):
     hoppie_enabled: bool = False
     hoppie_from: str = "AOCDISP"
     hoppie_callsign: str | None = None
+    # ---- 跨平台遥测源：auto / simconnect（Windows）/ xplane（全平台 UDP RREF）
+    sim_source: Literal["auto", "simconnect", "xplane"] = "auto"
+    xplane_host: str = "127.0.0.1"
+    xplane_port: int = Field(default=49000, ge=1024, le=65535)
 
 
 # --------------------------------------------------------------------------

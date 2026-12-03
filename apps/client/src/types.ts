@@ -61,6 +61,9 @@ export interface Settings {
   hoppie_enabled: boolean;
   hoppie_from: string;
   hoppie_callsign: string | null;
+  sim_source?: "auto" | "simconnect" | "xplane";
+  xplane_host?: string;
+  xplane_port?: number;
   [key: string]: unknown;
 }
 

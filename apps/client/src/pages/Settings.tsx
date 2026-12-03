@@ -183,6 +183,40 @@ export function SettingsPage() {
               <SimlinkPanel />
               <div className="setting-row">
                 <div>
+                  <div className="label">{tr("模拟器遥测源", "Telemetry source")}</div>
+                  <div className="hint">{tr("Windows 默认用 SimConnect；macOS / Linux 或 X-Plane 11/12 切为 UDP RREF", "Use SimConnect on Windows or native UDP RREF for X-Plane 11/12 on any OS")}</div>
+                </div>
+                <Select
+                  value={draft.sim_source || "auto"}
+                  onChange={(v) => patch({ sim_source: v })}
+                  style={{ width: 210 }}
+                  options={[
+                    { value: "auto", label: tr("自动（SimLink 优先）", "Auto (SimLink first)") },
+                    { value: "simconnect", label: tr("MSFS / P3D SimConnect (Win)", "MSFS / P3D SimConnect (Win)") },
+                    { value: "xplane", label: tr("X-Plane 11/12 UDP RREF", "X-Plane 11/12 UDP RREF") },
+                  ]}
+                />
+              </div>
+              {draft.sim_source === "xplane" ? (
+                <Space style={{ width: "100%" }} size={8}>
+                  <Input
+                    value={draft.xplane_host || "127.0.0.1"}
+                    onChange={(e) => patch({ xplane_host: e.target.value })}
+                    placeholder="127.0.0.1"
+                    addonBefore="X-Plane Host"
+                  />
+                  <InputNumber
+                    value={draft.xplane_port || 49000}
+                    min={1024}
+                    max={65535}
+                    onChange={(v) => patch({ xplane_port: Number(v) || 49000 })}
+                    addonBefore="UDP"
+                    style={{ width: 150 }}
+                  />
+                </Space>
+              ) : null}
+              <div className="setting-row">
+                <div>
                   <div className="label">{tr("Volanta 同步", "Volanta sync")}</div>
                   <div className="hint">{tr("非官方接口，可能失效；AOC 本地日志始终是权威", "Unofficial API, may break; AOC local logbook stays authoritative")}</div>
                 </div>

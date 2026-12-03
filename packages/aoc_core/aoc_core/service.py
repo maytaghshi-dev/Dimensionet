@@ -47,6 +47,7 @@ from .ops.service import zfw_check
 from .paths import AppPaths
 from .recommend import recommend as build_recommend
 from .simlink import SimLinkClient
+from .xplane import XPlaneClient
 from .stats import compute_stats
 from .track import decode_chunks
 
@@ -111,7 +112,9 @@ class PersonalService:
         self._route: RouteService | None = None
         self._simlink_url: str | None = None
         self._simlink_token: str | None = None
-        self._simlink_client: SimLinkClient | None = None
+        self._http_simlink: SimLinkClient | None = None
+        self._xplane_client: XPlaneClient | None = None
+        self._simlink_client: Any = None
         self._evt_seq = -1
         # §33 位置闸：挡住的帧只推进游标（不建 recorder、不喂帧），开录时一次性跳过
         self._sim_cursor = -1
@@ -149,6 +152,7 @@ class PersonalService:
         # M2 单机运营模式（无服务端）：本地 SQLite 内完成机队/班表/结算/账本
         self.ops = OpsService(self.db, lambda: self.nav, self.catalog)
         self._wire_ops_hooks()
+        self._configure_sim_source()
         # 后台补齐航路数据：日本 AIP 缓存 + 用用户 navdata 建图（失败不影响启动）
         self._start_data_tasks()
 
@@ -201,6 +205,8 @@ class PersonalService:
                    self._settings.get("scenery_navdata_path"),
                    self._settings.get("runway_data_source"))
         old_graph = (self._settings.get("pre_train_dir"), self._settings.get("network_pkl"))
+        old_sim = (self._settings.get("sim_source"), self._settings.get("xplane_host"),
+                   self._settings.get("xplane_port"))
         self._settings = validated
         self.db.setting_set("settings", validated)
         if (validated.get("navdata_path"), validated.get("scenery_navdata_path"),
@@ -208,6 +214,9 @@ class PersonalService:
             self._close_nav()
         if (validated.get("pre_train_dir"), validated.get("network_pkl")) != old_graph:
             self._graph_provider = self._make_graph_provider()
+        if (validated.get("sim_source"), validated.get("xplane_host"),
+                validated.get("xplane_port")) != old_sim:
+            self._configure_sim_source()
         self._build_route()
         self._start_data_tasks()
         return validated
@@ -679,17 +688,40 @@ class PersonalService:
         return self.db.update_flight(flight_id, allowed) if allowed else self.db.get_flight(flight_id)
 
     # -- recording -------------------------------------------------------
-    def set_simlink(self, url: str | None, token: str | None) -> None:
+    def _configure_sim_source(self) -> None:
+        source = str(self._settings.get("sim_source") or "auto").lower()
+        host = str(self._settings.get("xplane_host") or "127.0.0.1")
+        port = int(self._settings.get("xplane_port") or 49000)
         old = self._simlink_client
-        self._simlink_url, self._simlink_token = url, token
-        self._simlink_client = SimLinkClient(url, token) if url and token else None
+        if source == "xplane":
+            if (self._xplane_client is None or self._xplane_client.host != host
+                    or self._xplane_client.port != port):
+                old_xp = self._xplane_client
+                self._xplane_client = XPlaneClient(host, port)
+                if old_xp is not None and old_xp is not old:
+                    self._close_client_later(old_xp)
+            self._simlink_client = self._xplane_client
+        else:
+            if self._xplane_client is not None:
+                old_xp, self._xplane_client = self._xplane_client, None
+                if old_xp is not old:
+                    self._close_client_later(old_xp)
+            self._simlink_client = self._http_simlink
         self._auto_start_sent = None
         if old is not None and old is not self._simlink_client:
             self._close_client_later(old)
 
+    def set_simlink(self, url: str | None, token: str | None) -> None:
+        self._simlink_url, self._simlink_token = url, token
+        old_http = self._http_simlink
+        self._http_simlink = SimLinkClient(url, token) if url and token else None
+        self._configure_sim_source()
+        if old_http is not None and old_http is not self._simlink_client:
+            self._close_client_later(old_http)
+
     @staticmethod
-    def _close_client_later(client: SimLinkClient) -> None:
-        """丢掉旧客户端的连接池；没有运行中的事件循环时交给 GC。"""
+    def _close_client_later(client: Any) -> None:
+        """丢掉旧客户端的连接池/UDP 套接字；没有运行中的事件循环时交给 GC。"""
         closer = getattr(client, "aclose", None)
         if closer is None:
             return
@@ -1351,14 +1383,19 @@ class PersonalService:
                 self.flights.stop(abort=False)
             except Exception:  # noqa: BLE001
                 pass
-        client = self._simlink_client
-        if client is not None:
-            closer = getattr(client, "aclose", None)
-            if closer is not None:
-                try:
-                    await closer()
-                except Exception:  # noqa: BLE001
-                    pass
+        seen_ids: set[int] = set()
+        for client in (self._simlink_client, self._http_simlink, self._xplane_client):
+            if client is not None and id(client) not in seen_ids:
+                seen_ids.add(id(client))
+                closer = getattr(client, "aclose", None)
+                if closer is not None:
+                    try:
+                        await closer()
+                    except Exception:  # noqa: BLE001
+                        pass
+        self._simlink_client = None
+        self._http_simlink = None
+        self._xplane_client = None
         self._close_nav()
         # 只关当前线程（事件循环线程）的常驻连接；其它线程随进程退出
         self.db.close()

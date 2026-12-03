@@ -34,6 +34,7 @@ class SimLinkClient:
                 base_url=self.base_url,
                 headers={"X-SimLink-Token": self.token},
                 timeout=httpx.Timeout(self.timeout, connect=1.5),
+                trust_env=False,
             )
             self._loop = loop
         return self._http

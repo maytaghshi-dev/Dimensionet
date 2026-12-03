@@ -35,10 +35,23 @@ fn home_dir() -> PathBuf {
     if let Ok(home) = std::env::var("AOC_HOME") {
         return PathBuf::from(home);
     }
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
-        std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())
-    });
-    PathBuf::from(base).join("AOC")
+    if cfg!(target_os = "windows") {
+        let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| {
+            std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())
+        });
+        return PathBuf::from(base).join("AOC");
+    }
+    if cfg!(target_os = "macos") {
+        let base = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        return PathBuf::from(base).join("Library").join("Application Support").join("AOC");
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        if !xdg.trim().is_empty() {
+            return PathBuf::from(xdg).join("aoc");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    PathBuf::from(home).join(".local").join("share").join("aoc")
 }
 
 fn dev_root() -> PathBuf {
@@ -86,9 +99,10 @@ fn spawn_core(port: u16, token: &str, home: &PathBuf, static_dir: &PathBuf,
         hide_console(&mut cmd);
         return cmd.stdout(out).stderr(err).spawn().ok();
     }
-    // 自包含产物：resources/aoc-core/aoc-core.exe（PyInstaller onedir）
+    // 自包含产物：resources/aoc-core/aoc-core[.exe]（PyInstaller onedir）
+    let core_bin = if cfg!(target_os = "windows") { "aoc-core.exe" } else { "aoc-core" };
     let bundled_exe = resource_dir
-        .map(|dir| dir.join("aoc-core").join("aoc-core.exe"))
+        .map(|dir| dir.join("aoc-core").join(core_bin))
         .filter(|path| path.exists());
     if let Some(exe) = bundled_exe {
         let mut cmd = Command::new(exe);
@@ -104,7 +118,8 @@ fn spawn_core(port: u16, token: &str, home: &PathBuf, static_dir: &PathBuf,
         eprintln!("aoc-core/main.py not found: {}", script.display());
         return None;
     }
-    let mut cmd = Command::new("python");
+    let python_bin = if cfg!(target_os = "windows") { "python" } else { "python3" };
+    let mut cmd = Command::new(python_bin);
     cmd.arg("-X")
         .arg("utf8")
         .arg(script)
@@ -114,6 +129,7 @@ fn spawn_core(port: u16, token: &str, home: &PathBuf, static_dir: &PathBuf,
     cmd.stdout(out).stderr(err).spawn().ok()
 }
 
+#[cfg(target_os = "windows")]
 fn spawn_simlink(token: &str, home: &PathBuf, resource_dir: Option<&PathBuf>,
                  log_dir: &Path) -> Option<Child> {
     let mut candidates = Vec::new();
@@ -134,6 +150,12 @@ fn spawn_simlink(token: &str, home: &PathBuf, resource_dir: Option<&PathBuf>,
     cmd.args(["--port", "0", "--token", token, "--home", &home.to_string_lossy()]);
     hide_console(&mut cmd);
     cmd.stdout(out).stderr(err).spawn().ok()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn spawn_simlink(_token: &str, _home: &PathBuf, _resource_dir: Option<&PathBuf>,
+                 _log_dir: &Path) -> Option<Child> {
+    None
 }
 
 fn kill_children(app: &tauri::AppHandle) {
@@ -185,7 +207,7 @@ fn ensure_overlay(app: &tauri::AppHandle, port: u16) -> Option<tauri::WebviewWin
     }
     let url: tauri::Url = format!("http://127.0.0.1:{port}/?overlay=1").parse().ok()?;
     tauri::WebviewWindowBuilder::new(app, "stand-overlay", tauri::WebviewUrl::External(url))
-        .title("AOC 到达提醒")
+        .title("Dimensionet 到达提醒")
         .inner_size(340.0, 176.0)
         .decorations(false)
         .transparent(true)
@@ -262,7 +284,7 @@ fn spawn_notice_watcher(app: tauri::AppHandle, port: u16, token: String) {
                 let title = item
                     .get("title")
                     .and_then(Value::as_str)
-                    .unwrap_or("AOC 到达提醒");
+                    .unwrap_or("Dimensionet 到达提醒");
                 let body = item
                     .get("body")
                     .and_then(Value::as_str)
@@ -337,11 +359,18 @@ fn main() {
             let logs_for_menu = log_dir.clone();
             let mut tray = TrayIconBuilder::with_id("aoc-main")
                 .menu(&menu)
-                .tooltip("AOC · 模拟飞行运行中心")
+                .tooltip("Dimensionet · 模拟飞行运行中心")
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show_main(app),
                     "logs" => {
-                        let _ = Command::new("explorer")
+                        let opener = if cfg!(target_os = "windows") {
+                            "explorer"
+                        } else if cfg!(target_os = "macos") {
+                            "open"
+                        } else {
+                            "xdg-open"
+                        };
+                        let _ = Command::new(opener)
                             .arg(logs_for_menu.as_os_str())
                             .spawn();
                     }

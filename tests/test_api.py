@@ -555,3 +555,28 @@ def test_online_binding_records_outbox_and_flushes_to_server(app_client, navdata
         assert srv.get(f"/api/v1/flights/{leg['id']}", headers=pilot_h).json()["flight"]["status"] == "COMPLETED"
 
 
+def test_default_home_cross_platform_and_simlink_ignores_socks_proxy(monkeypatch):
+    import sys
+    from aoc_core import paths as core_paths
+    from aoc_core.simlink import SimLinkClient
+
+    monkeypatch.delenv("AOC_HOME", raising=False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert str(core_paths.default_home()).endswith("Library/Application Support/AOC")
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", "/tmp/xdg-aoc-test")
+    assert str(core_paths.default_home()) == "/tmp/xdg-aoc-test/aoc"
+
+    monkeypatch.setenv("ALL_PROXY", "socks5h://127.0.0.1:7891")
+    client = SimLinkClient("http://127.0.0.1:1", "tok")
+
+    async def probe() -> bool:
+        c = client._client()
+        await client.aclose()
+        return c is not None
+
+    assert asyncio.run(probe()) is True
+
+
+

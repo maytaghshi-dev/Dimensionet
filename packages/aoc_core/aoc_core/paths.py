@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,8 +14,14 @@ def default_home() -> Path:
     env = os.environ.get("AOC_HOME")
     if env:
         return Path(env).expanduser().resolve()
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
-    return Path(base) / "AOC"
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return Path(base) / "AOC"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "AOC"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg).expanduser() if xdg else (Path.home() / ".local" / "share")
+    return base / "aoc"
 
 
 @dataclass(frozen=True)

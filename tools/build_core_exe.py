@@ -24,12 +24,13 @@ import sys
 import tempfile
 from pathlib import Path
 
+EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "out" / "core"
 DIST = OUT
 WORK = ROOT / "out" / "pyinstaller-build"
 SPEC = ROOT / "out" / "pyinstaller-spec"
-EXE = OUT / "aoc-core" / "aoc-core.exe"
+EXE = OUT / "aoc-core" / f"aoc-core{EXE_SUFFIX}"
 VERIFY_DIR = ROOT / "out" / "core-verify"
 PACKAGES = ["aoc_protocol", "aoc_core", "aoc_navdata", "aoc_route", "aoc_integrations"]
 # 133MB onedir 首次启动会被 runner 上的 Defender 扫一遍，留足时间；但绝不再无限等
@@ -52,7 +53,7 @@ def data_args() -> list[str]:
         if not src.is_dir():
             print(f"[warn] 跳过 --add-data：{src} 不存在（产物里没有 {dest}）")
             continue
-        args += ["--add-data", f"{src};{dest}"]
+        args += ["--add-data", f"{src}{os.pathsep}{dest}"]
     return args
 
 
@@ -91,7 +92,8 @@ def pyinstaller_args(console: bool, name: str = "aoc-core", distpath: Path = DIS
         args += ["--hidden-import", pkg]
     # 航路图内核（建图 + Dijkstra）在 graph.py 里函数内惰性 import，显式收集避免漏包
     args += ["--collect-submodules", "aoc_route"]
-    args.append("--noconsole" if not console else "--console")
+    if not console and sys.platform in {"win32", "darwin"}:
+        args.append("--noconsole")
     args.append(str(ROOT / "apps" / "aoc-core" / "entry.py"))
     return args
 
@@ -150,7 +152,7 @@ def verify_exe() -> int:
     if build(console=True, name="aoc-core-verify", distpath=VERIFY_DIR) != 0:
         print("--console 版构建失败")
         return 1
-    console_exe = VERIFY_DIR / "aoc-core-verify" / "aoc-core-verify.exe"
+    console_exe = VERIFY_DIR / "aoc-core-verify" / f"aoc-core-verify{EXE_SUFFIX}"
     code, out, err = _probe(console_exe, "--version")
     if code == 0:
         print("--console 版探活正常：问题只出在 --noconsole（窗口化）产物上")

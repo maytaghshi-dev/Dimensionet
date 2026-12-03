@@ -23,20 +23,25 @@ services:
       db:
         condition: service_healthy
     environment:
+      AOC_ENV: ${AOC_ENV:-production}
       AOC_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-aoc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-aoc}
       AOC_SECRET: ${AOC_SECRET:?set AOC_SECRET in deploy/.env}
-      AOC_BOOTSTRAP_COMPANY: ${AOC_BOOTSTRAP_COMPANY:-AOC Virtual}
-      AOC_BOOTSTRAP_ICAO: ${AOC_BOOTSTRAP_ICAO:-AOC}
+      AOC_TRUSTED_PROXIES: ${AOC_TRUSTED_PROXIES:-127.0.0.1,172.16.0.0/12}
+      AOC_CORS_ALLOW_LOCALHOST: ${AOC_CORS_ALLOW_LOCALHOST:-0}
+      AOC_BRIEFING_WEATHER: ${AOC_BRIEFING_WEATHER:-1}
+      AOC_BOOTSTRAP_COMPANY: ${AOC_BOOTSTRAP_COMPANY:-5th Dimension}
+      AOC_BOOTSTRAP_ICAO: ${AOC_BOOTSTRAP_ICAO:-OVO}
+      AOC_BOOTSTRAP_CALLSIGN: ${AOC_BOOTSTRAP_CALLSIGN:-OVO}
       AOC_BOOTSTRAP_BASE: ${AOC_BOOTSTRAP_BASE:-ZBAA}
       AOC_BOOTSTRAP_ADMIN: ${AOC_BOOTSTRAP_ADMIN:-admin}
       AOC_BOOTSTRAP_PASSWORD: ${AOC_BOOTSTRAP_PASSWORD:?set AOC_BOOTSTRAP_PASSWORD in deploy/.env}
       AOC_SEED_TYPES: "1"
       AOC_SEED_DEMO: ${AOC_SEED_DEMO:-0}
-      # 本机 http 快速验证用 0；公网 HTTPS 必须改 1
-      AOC_COOKIE_SECURE: ${AOC_COOKIE_SECURE:-0}
-      AOC_CORS_ORIGINS: ${AOC_CORS_ORIGINS:-https://aoc.example.com,tauri://localhost,https://tauri.localhost}
+      # 生产反代 HTTPS 保持 1；纯内网 HTTP 测试时设为 0
+      AOC_COOKIE_SECURE: ${AOC_COOKIE_SECURE:-1}
+      AOC_CORS_ORIGINS: ${AOC_CORS_ORIGINS:-https://ops.example.com,tauri://localhost,https://tauri.localhost}
     ports:
-      - "${AOC_PORT:-8080}:8080"
+      - "${AOC_BIND_ADDR:-127.0.0.1}:${AOC_PORT:-8080}:8080"
 
 volumes:
   pgdata:

@@ -1,0 +1,5 @@
+# 复制到 /etc/caddy/Caddyfile 或作为 VPS 反代配置，自动签发 HTTPS 证书
+ops.example.com {
+    encode zstd gzip
+    reverse_proxy 127.0.0.1:8080
+}

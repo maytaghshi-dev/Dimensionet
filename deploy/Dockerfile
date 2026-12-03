@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:20-alpine AS admin
+FROM node:22-alpine AS admin
 WORKDIR /web
 COPY apps/admin-web/package.json apps/admin-web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -20,5 +20,7 @@ COPY packages ./packages
 COPY apps/server ./apps/server
 COPY data ./data
 COPY --from=admin /web/dist ./apps/admin-web/dist
+COPY deploy/entrypoint.sh /app/entrypoint.sh
+RUN chmod +x /app/entrypoint.sh
 EXPOSE 8080
-CMD ["python", "apps/server/main.py", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["/app/entrypoint.sh"]

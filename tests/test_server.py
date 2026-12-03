@@ -716,4 +716,25 @@ def test_start_flight_emits_dispatch_briefing_and_admin_overrides(server: TestCl
     assert any(ev["kind"] == "DISPATCH_BRIEFING" and ev["entity_id"] == leg["id"] for ev in sync["events"])
 
 
+def test_alembic_baseline_upgrades_fresh_database(tmp_path: Path) -> None:
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import create_engine, inspect
+
+    db_path = tmp_path / "alembic-smoke.sqlite"
+    url = f"sqlite+pysqlite:///{db_path.as_posix()}"
+    ini_path = Path(__file__).resolve().parents[1] / "apps" / "server" / "alembic.ini"
+    cfg = Config(str(ini_path))
+    cfg.set_main_option("sqlalchemy.url", url)
+    command.upgrade(cfg, "head")
+
+    engine = create_engine(url, future=True)
+    try:
+        tables = set(inspect(engine).get_table_names())
+    finally:
+        engine.dispose()
+    assert {"company", "app_user", "aircraft", "flight_instance", "settlement", "sync_event"} <= tables
+
+
+
 

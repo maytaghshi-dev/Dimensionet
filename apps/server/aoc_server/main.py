@@ -46,7 +46,7 @@ from aoc_server.errors import ApiError  # noqa: E402
 from aoc_server.security import LoginThrottle  # noqa: E402
 from aoc_server.services import bootstrap as bootstrap_service  # noqa: E402
 from aoc_server.routers import (admin_auth, admin_config, admin_core, admin_fleet,  # noqa: E402
-                                admin_network, admin_ops, auth, player, sync)
+                                admin_network, admin_ops, admin_unified, auth, player, sync)
 
 log = logging.getLogger("aoc-server")
 
@@ -144,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_fleet.router, prefix="/api/v1")
     app.include_router(admin_network.router, prefix="/api/v1")
     app.include_router(admin_ops.router, prefix="/api/v1")
+    app.include_router(admin_unified.router, prefix="/api/v1")
 
     @app.get("/health", tags=["meta"])
     @app.get("/healthz", include_in_schema=False)

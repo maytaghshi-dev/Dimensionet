@@ -22,7 +22,7 @@ from ..models import (Aircraft, AircraftLock, AircraftType, Airport, AppUser, Co
                       NetworkRoute, Roster, RosterLeg, ScheduleTemplate, Settlement,
                       TrackChunk)
 from . import briefing as briefing_mod
-from . import store
+from . import scoring, store
 
 ACTIVE = "ACTIVE"
 SCHEDULED = "SCHEDULED"
@@ -822,6 +822,19 @@ def land_flight(db: Session, company: Company, user: AppUser, flight_id: str,
             _release_rejected_flight(db, flight)
         else:
             _complete_flight(db, flight, aircraft, actual_arr)
+            scoring.record_flight_points(
+                db, company, user,
+                source="DIMENSIONET",
+                external_flight_id=flight.id,
+                dep_icao=flight.dep_icao,
+                arr_icao=flight.arr_icao,
+                actual_dep_utc=actual_dep,
+                actual_arr_utc=actual_arr,
+                flight_hours=block_minutes / 60.0,
+                qar_score=scoring.estimate_qar_from_flight(record.landing_json, settlement.factor),
+                aircraft_reg=aircraft.registration,
+                flight_id=flight.id,
+            )
         store.emit(db, company.id, "SETTLEMENT_READY", entity="settlement",
                    entity_id=settlement.id, payload={"flight_id": flight.id}, user_id=user.id)
 
@@ -1001,6 +1014,21 @@ def review_settlement(db: Session, company: Company, admin: AppUser, settlement_
         if aircraft and flight.status != COMPLETED:
             rec = db.scalar(select(FlightRecord).where(FlightRecord.flight_id == flight.id))
             _complete_flight(db, flight, aircraft, rec.actual_arr_utc if rec else utcnow())
+            pilot = db.get(AppUser, settlement.user_id)
+            if pilot and rec and settlement.status == SETTLED:
+                scoring.record_flight_points(
+                    db, company, pilot,
+                    source="DIMENSIONET",
+                    external_flight_id=flight.id,
+                    dep_icao=flight.dep_icao,
+                    arr_icao=flight.arr_icao,
+                    actual_dep_utc=rec.actual_dep_utc or flight.scheduled_dep_utc,
+                    actual_arr_utc=rec.actual_arr_utc or utcnow(),
+                    flight_hours=(rec.block_minutes or flight.block_minutes or 60.0) / 60.0,
+                    qar_score=scoring.estimate_qar_from_flight(rec.landing_json, settlement.factor),
+                    aircraft_reg=aircraft.registration,
+                    flight_id=flight.id,
+                )
     elif action == "REJECT" and flight.status != COMPLETED:
         _release_rejected_flight(db, flight)
     settlement.reviewed_by = admin.id

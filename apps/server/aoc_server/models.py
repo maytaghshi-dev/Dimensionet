@@ -492,4 +492,49 @@ class IdempotencyKey(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
 
+class PilotExternalLink(Base):
+    __tablename__ = "pilot_external_link"
+    __table_args__ = (
+        UniqueConstraint("company_id", "provider", "external_id", name="uq_external_link_identity"),
+        UniqueConstraint("company_id", "user_id", "provider", name="uq_external_link_user_provider"),
+    )
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id"), nullable=False, index=True)
+    provider: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_label: Mapped[str | None] = mapped_column(String(120))
+    verified: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
+class PilotScoreEntry(Base):
+    __tablename__ = "pilot_score_entry"
+    __table_args__ = (
+        UniqueConstraint("company_id", "source", "external_flight_id", name="uq_score_source_flight"),
+        Index("ix_score_user_window", "company_id", "user_id", "actual_dep_utc", "actual_arr_utc"),
+    )
+
+    id: Mapped[str] = _pk()
+    company_id: Mapped[str] = mapped_column(ForeignKey("company.id"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("app_user.id"), nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_flight_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    flight_id: Mapped[str | None] = mapped_column(ForeignKey("flight_instance.id"), index=True)
+    aircraft_reg: Mapped[str | None] = mapped_column(String(16))
+    dep_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    arr_icao: Mapped[str] = mapped_column(String(8), nullable=False)
+    actual_dep_utc: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    actual_arr_utc: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
+    flight_hours: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    qar_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    points: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    rule_version: Mapped[str] = mapped_column(String(32), default="soc-v1", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="POSTED", nullable=False)
+    suppressed_by_id: Mapped[str | None] = mapped_column(String(36))
+    reason: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+
+
 JSONValue = dict[str, Any]

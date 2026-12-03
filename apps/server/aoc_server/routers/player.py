@@ -12,7 +12,7 @@ from ..errors import forbidden, not_found
 from ..models import (Aircraft, AircraftLock, AircraftType, Airport, AppUser, FlightInstance,
                       LedgerEntry, LoadSheet, Settlement, TrackChunk)
 from ..security import UserContext, current_user, get_db
-from ..services import ops, store
+from ..services import ops, scoring, store
 from .auth import company_dict
 
 router = APIRouter(tags=["player"])
@@ -212,3 +212,16 @@ def ledger(limit: int = Query(100, le=500), ctx: UserContext = Depends(current_u
 def heartbeat(lock_id: str, ctx: UserContext = Depends(current_user),
               db: Session = Depends(get_db)) -> dict:
     return ops.heartbeat(db, ctx.company, ctx.user, lock_id)
+
+
+@router.get("/points/me")
+def points_me(ctx: UserContext = Depends(current_user),
+              db: Session = Depends(get_db)) -> dict:
+    return scoring.pilot_points_summary(db, ctx.company.id, ctx.user.id)
+
+
+@router.get("/leaderboard")
+def points_leaderboard(limit: int = Query(50, le=100),
+                       ctx: UserContext = Depends(current_user),
+                       db: Session = Depends(get_db)) -> list[dict]:
+    return scoring.leaderboard(db, ctx.company.id, limit)
